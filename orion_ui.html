@@ -78,6 +78,7 @@
   #orb-wrap.speaking #orb-svg  { filter:drop-shadow(0 0 6px rgba(0,255,200,.55)) hue-rotate(-25deg); }
   #orb-wrap.speaking #orb-svg2 { opacity:.8; filter:hue-rotate(-25deg); }
   #orb-wrap.speaking #orb-status { color:#00ffc8; }
+  #orb-wrap.speaking, #strip-status { cursor:pointer; }
   #orb-svg, #orb-svg2 { transition:opacity .4s, filter .4s; }
   #waveform-canvas { position:relative; z-index:2; border-radius:50%; width:55%; height:55%; }
   #orb-status { position:absolute; bottom:-8px; font-family:'Orbitron',sans-serif; font-size:11px; letter-spacing:3px; color:var(--accent); opacity:.8; }
@@ -153,6 +154,14 @@
   .w-weather-icon { font-size:1.6rem; }
   .w-weather-cond { font-size:.9rem; color:var(--text); font-weight:600; margin-bottom:6px; }
   .w-weather-grid { display:grid; grid-template-columns:1fr 1fr; gap:4px 10px; }
+  .w-fc-city { font-size:.8rem; color:var(--muted); margin-bottom:6px; }
+  .w-fc-row  { display:grid; grid-template-columns:24px 1fr auto; align-items:center; gap:8px; padding:6px 0; border-bottom:1px solid rgba(0,200,255,0.07); }
+  .w-fc-row:last-child { border-bottom:none; }
+  .w-fc-day  { font-size:.82rem; color:var(--text); font-weight:600; }
+  .w-fc-icon { font-size:1.2rem; }
+  .w-fc-cond { font-size:.76rem; color:var(--muted); line-height:1.3; }
+  .w-fc-temp { font-family:'Orbitron',sans-serif; font-size:.85rem; color:var(--accent); }
+  .w-fc-low  { color:var(--muted); font-size:.75rem; }
   .w-weather-stat { font-size:.78rem; color:var(--muted); }
   .w-weather-stat span { color:var(--text); font-weight:600; }
 
@@ -259,6 +268,7 @@
 
   /* left side — status */
   #strip-status {
+    pointer-events: auto;            /* the strip lets clicks through; the label itself is clickable (stop) */
     display: flex; align-items: center; gap: 7px;
     font-family: 'Orbitron', sans-serif;
     font-size: 9px; letter-spacing: 2px;
@@ -296,7 +306,7 @@
 <!-- BOTTOM STRIP — always visible at screen bottom -->
 <div id="strip-line"></div>
 <div id="bottom-strip">
-  <div id="strip-status">
+  <div id="strip-status" onclick="stopOrion()" title="Click to stop Orion talking">
     <div id="strip-dot"></div>
     <span id="strip-label">ORION · ONLINE</span>
   </div>
@@ -329,7 +339,7 @@
 <main id="centre">
   <div id="widget-layer"></div>
 
-  <div id="orb-wrap">
+  <div id="orb-wrap" onclick="stopOrion()" title="Click to stop Orion talking">
     <svg id="orb-svg" viewBox="0 0 200 200" fill="none">
       <circle cx="100" cy="100" r="95" stroke="rgba(0,200,255,0.35)" stroke-width="1" stroke-dasharray="8 6"/>
       <circle cx="100" cy="100" r="88" stroke="rgba(0,200,255,0.15)" stroke-width="0.5"/>
@@ -446,6 +456,13 @@ function drawWave(){
   phase+=waveMode==='listening'?.14:waveMode==='speaking'?.1:.06;requestAnimationFrame(drawWave);
 }
 drawWave();
+
+// ─── STOP (click the orb or status strip) ─────────────────
+function stopOrion(){
+  if(window.pywebview && window.pywebview.api && window.pywebview.api.stop){
+    window.pywebview.api.stop();
+  }
+}
 
 // ─── STATUS ───────────────────────────────────────────────
 function setStatus(status){
@@ -575,14 +592,16 @@ function updateCalendarList(events){
 // ═══════════════════════════════════════════════════════════
 //  W I D G E T   S Y S T E M
 // ═══════════════════════════════════════════════════════════
-const SLOTS={timer:'top-left',weather:'top-right',calendar:'mid-left',nowplay:'mid-right',sysdiag:'bottom-left',coin:'bottom-right',news:'mid-left'};
-const TITLES={timer:'Timer',weather:'Weather',calendar:'Calendar',nowplay:'Now Playing',sysdiag:'Diagnostics',coin:'Coin Flip',news:'News'};
+const SLOTS={timer:'top-left',weather:'top-right',forecast:'top-right',calendar:'mid-left',nowplay:'mid-right',sysdiag:'bottom-left',coin:'bottom-right',news:'mid-left'};
+const TITLES={timer:'Timer',weather:'Weather',forecast:'Forecast',calendar:'Calendar',nowplay:'Now Playing',sysdiag:'Diagnostics',coin:'Coin Flip',news:'News'};
 const _widgets={};
 
 // Called by Python to spawn/update a widget
 function showWidget(type,data){
   const slot=SLOTS[type]; if(!slot)return;
   if(_widgets[type]){_widgets[type].remove();delete _widgets[type];}
+  // One widget per spot — close anything else sitting there (e.g. weather → forecast)
+  Object.keys(_widgets).forEach(t=>{ if(SLOTS[t]===slot) hideWidget(t); });
   const layer=document.getElementById('widget-layer');
   const el=document.createElement('div');
   el.className='widget';el.dataset.slot=slot;el.dataset.wtype=type;
@@ -606,6 +625,7 @@ function _renderBody(type,data){
   switch(type){
     case'timer':    _rTimer(b,data);break;
     case'weather':  _rWeather(b,data);break;
+    case'forecast': _rForecast(b,data);break;
     case'calendar': _rCal(b,data);break;
     case'nowplay':  _rNowPlay(b,data);break;
     case'sysdiag':  _rSysDiag(b,data);break;
@@ -655,6 +675,20 @@ setInterval(()=>{
 },1000);
 
 // ── WEATHER ──
+// ── FORECAST ── (Orion says a short summary; the details live here)
+let _forecastHide=null;
+function _rForecast(body,days){
+  if(!days||!days.length){body.innerHTML='<div class="w-cal-empty">No forecast available.</div>';return;}
+  const cap=s=>s.charAt(0).toUpperCase()+s.slice(1);
+  body.innerHTML=`<div class="w-fc-city">${escapeHtml(days[0].city)}</div>`+days.map(d=>
+    `<div class="w-fc-row"><span class="w-fc-icon">${_wmoIcon(d.wmo_code||0)}</span>`+
+    `<span><div class="w-fc-day">${escapeHtml(cap(d.day||d.date))}</div>`+
+    `<div class="w-fc-cond">${escapeHtml(cap(d.condition))}</div></span>`+
+    `<span class="w-fc-temp">${d.max_temp}°<span class="w-fc-low"> ${d.min_temp}°</span></span></div>`).join('');
+  clearTimeout(_forecastHide);
+  _forecastHide=setTimeout(()=>hideWidget('forecast'),30000);   // tidy itself away
+}
+
 function _rWeather(body,data){
   if(!data){body.innerHTML='<div style="color:var(--muted);font-size:.85rem">No data.</div>';return;}
   body.innerHTML=`<div class="w-weather-row"><span class="w-weather-icon">${_wmoIcon(data.wmo_code||0)}</span><span class="w-weather-temp">${data.temperature}°</span></div><div class="w-weather-cond">${escapeHtml(data.condition)}</div><div class="w-weather-grid"><div class="w-weather-stat">Feels like <span>${data.feels_like}°C</span></div><div class="w-weather-stat">Humidity <span>${data.humidity}%</span></div><div class="w-weather-stat">Wind <span>${data.wind_speed} mph</span></div><div class="w-weather-stat">Location <span>${escapeHtml(data.city)}</span></div></div>`;

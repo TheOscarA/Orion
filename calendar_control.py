@@ -11,7 +11,7 @@ Setup (one-time):
     3. Credentials → Create OAuth 2.0 Client ID → Desktop App
     4. Download JSON → save as  credentials.json  next to this file
     5. First run opens a browser for you to authorise — token.json
-        is then saved automatically for all future runs.
+       is then saved automatically for all future runs.
 ────────────────────────────────────────────────────────────────
 """
 
@@ -117,9 +117,9 @@ def _fmt_time(hour: int, minute: int) -> str:
     """
     Convert hour/minute to a natural spoken time string.
     e.g. 14:00 -> '2 in the afternoon'
-        09:30 -> 'half past 9 in the morning'
-        13:15 -> 'quarter past 1 in the afternoon'
-        07:45 -> 'quarter to 8 in the morning'
+         09:30 -> 'half past 9 in the morning'
+         13:15 -> 'quarter past 1 in the afternoon'
+         07:45 -> 'quarter to 8 in the morning'
     """
     period  = "in the morning" if hour < 12 else ("at noon" if hour == 12 and minute == 0 else "in the afternoon" if hour < 17 else "in the evening")
     h12     = hour % 12 or 12
@@ -352,6 +352,50 @@ def set_reminder(
 
     except HttpError as e:
         raise CalendarError(f"Google API error: {e}") from e
+
+
+def parse_day(day_str: str) -> datetime.date | None:
+    """'today', 'tomorrow', 'Friday', 'the 12th', 'next Monday' -> a date."""
+    text = (day_str or "").strip().lower()
+    today = datetime.date.today()
+    if text in ("today", "tonight", "this evening", "this morning", "this afternoon"):
+        return today
+    if text == "tomorrow":
+        return today + datetime.timedelta(days=1)
+    parsed = _parse_dt(day_str)
+    return parsed.date() if parsed else None
+
+
+def events_on(day: datetime.date, events: list[dict]) -> list[dict]:
+    """Keep only the events that start on `day`."""
+    return [e for e in events if e["start"][:10] == day.isoformat()]
+
+
+def day_phrase(day: datetime.date) -> str:
+    """'today', 'tomorrow', or 'on Friday the 6th of November'."""
+    today = datetime.date.today()
+    if day == today:
+        return "today"
+    if day == today + datetime.timedelta(days=1):
+        return "tomorrow"
+    return f"on {_fmt_date(day)}"
+
+
+def format_day_for_speech(day: datetime.date, events: list[dict]) -> str:
+    """e.g. "Tomorrow you've got Dolphin Standup at 9 in the morning, sir." """
+    when = day_phrase(day)
+    if not events:
+        return f"Nothing on your calendar {when}, sir."
+
+    def one(e):
+        if "T" in e["start"]:
+            t = datetime.datetime.fromisoformat(e["start"])
+            return f"{e['title']} at {_fmt_time(t.hour, t.minute)}"
+        return f"{e['title']}, all day"
+
+    items = [one(e) for e in events]
+    listed = items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+    return f"{when.capitalize()} you've got {listed}, sir."
 
 
 def format_events_for_speech(events: list[dict]) -> str:

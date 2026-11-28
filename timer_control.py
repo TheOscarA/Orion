@@ -46,7 +46,8 @@ def _timer_thread(timer_id: str, seconds: float, label: str):
             return          # was cancelled
         del _timers[timer_id]
 
-    msg = f"Sir, your timer '{label}' is done."
+    msg = (f"Sir, your {_human(seconds)} timer is done." if _is_unnamed(label)
+           else f"Sir, your {label} timer is done.")
     if _ui_transcript:
         _ui_transcript(msg)
     if _alert_fn:
@@ -82,15 +83,31 @@ def set_timer(label: str, seconds: int) -> str:
     if _ui_update_timers:
         _ui_update_timers(get_all_timers())
 
-    mins, secs = divmod(seconds, 60)
-    if mins and secs:
-        duration_str = f"{mins} minute{'s' if mins != 1 else ''} and {secs} second{'s' if secs != 1 else ''}"
-    elif mins:
-        duration_str = f"{mins} minute{'s' if mins != 1 else ''}"
-    else:
-        duration_str = f"{secs} second{'s' if secs != 1 else ''}"
+    if _is_unnamed(label):
+        return f"{_human(seconds).capitalize()} timer set, sir."
+    return f"{label.capitalize()} timer set for {_human(seconds, plural=True)}, sir."
 
-    return f"Timer set for {duration_str}: '{label}'."
+
+def _is_unnamed(label: str) -> bool:
+    return not label or label.strip().lower() in ("timer", "a timer", "")
+
+
+def _human(seconds: float, plural: bool = False) -> str:
+    """
+    90 -> '1 minute and 30 second'   ("your 1 minute and 30 second timer")
+    90 -> '1 minute and 30 seconds'  with plural=True ("set for …")
+    """
+    seconds = int(round(seconds))
+    h, rem  = divmod(seconds, 3600)
+    m, s    = divmod(rem, 60)
+    parts = []
+    unit = lambda n, word: f"{n} {word}" + ("s" if plural and n != 1 else "")
+    if h: parts.append(unit(h, "hour"))
+    if m: parts.append(unit(m, "minute"))
+    if s: parts.append(unit(s, "second"))
+    if not parts:
+        return "0 second"
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
 def cancel_timer(label: str) -> str:
@@ -143,23 +160,46 @@ def get_all_timers() -> list[dict]:
         ]
 
 
+_NUMBER_WORDS = {
+    "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+    "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
+    "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30,
+    "forty": 40, "forty five": 45, "fifty": 50, "sixty": 60, "ninety": 90,
+}
+
+
 def parse_duration(text: str) -> int | None:
     """
     Parse natural-language duration into total seconds.
-    Examples: "5 minutes", "90 seconds", "1 hour 30 minutes", "25 mins"
+    Handles: "5 minutes", "90 secs", "1 hour 30 minutes", "25 mins",
+             "one and a half minutes", "half an hour", "two and a half hours",
+             "a quarter of an hour", "1.5 hours", "an hour and a half".
     Returns None if it cannot parse.
     """
     import re
-    text    = text.lower()
-    total   = 0
-    found   = False
+    t = text.lower().replace("-", " ")
+    t = re.sub(r"\bhalf an? (hour|minute)", r"0.5 \1", t)
+    t = re.sub(r"\ba quarter of an? (hour|minute)", r"0.25 \1", t)
+    t = re.sub(r"\bthree quarters of an? (hour|minute)", r"0.75 \1", t)
+    # number words -> digits (longest first so "forty five" beats "forty")
+    for word in sorted(_NUMBER_WORDS, key=len, reverse=True):
+        t = re.sub(rf"\b{word}\b", str(_NUMBER_WORDS[word]), t)
+    t = re.sub(r"\b([2-9]0) ([1-9])\b", lambda m: str(int(m.group(1)) + int(m.group(2))), t)  # "20 5" -> 25
+    # "1 and a half hours" / "1 and 1 half"  -> 1.5 hours
+    t = re.sub(r"(\d+(?:\.\d+)?) and (?:a|1) half", lambda m: str(float(m.group(1)) + 0.5), t)
+    # "an hour and a half" -> "1 hour and a half" (above made it "1 hour and 1 half")
+    t = re.sub(r"(\d+(?:\.\d+)?)\s*(hours?|hrs?|minutes?|mins?) and (?:a|1) half",
+                lambda m: f"{float(m.group(1)) + 0.5} {m.group(2)}", t)
+
+    total, found = 0.0, False
     patterns = [
-        (r"(\d+)\s*h(?:our|rs?)?",   3600),
-        (r"(\d+)\s*m(?:in(?:ute)?s?)?", 60),
-        (r"(\d+)\s*s(?:ec(?:ond)?s?)?",  1),
+        (r"(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?\b",          3600),
+        (r"(\d+(?:\.\d+)?)\s*m(?:in(?:ute)?s?)?\b",       60),
+        (r"(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?\b",       1),
     ]
     for pattern, multiplier in patterns:
-        for match in re.finditer(pattern, text):
-            total += int(match.group(1)) * multiplier
+        for match in re.finditer(pattern, t):
+            total += float(match.group(1)) * multiplier
             found  = True
-    return total if found else None
+    return int(round(total)) if found and total > 0 else None

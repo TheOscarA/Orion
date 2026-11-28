@@ -24,9 +24,11 @@ Ollama model:
 import asyncio
 import json
 import os
+import inspect
 import random
 import re
 import time
+from collections import deque
 from datetime import datetime
 from threading import Thread, Event, Lock
 
@@ -40,13 +42,13 @@ import edge_tts
 
 from GreetMe             import greetMe
 from Get_News            import get_news
-from volume_control      import set_volume
-from brightness_control  import set_brightness
+from volume_control      import set_volume, get_volume
+from brightness_control  import set_brightness, get_brightness
 from system_control      import shutdown, restart
 from application_control import open_application, close_application
 from SearchNow           import searchGoogle, searchYoutube, searchWikipedia
 import presence
-from fast_path           import match_fast_path
+from fast_path           import match_fast_path, phrase_in, is_just, calculate, format_number
 from nowplaying_control  import get_now_playing, format_now_playing_speech
 
 from streaming_control import (
@@ -65,10 +67,12 @@ from calendar_control import (
     get_upcoming_events, create_event, set_reminder,
     format_events_for_speech, CalendarError,
     group_recurring, describe_event,
+    parse_day, events_on, day_phrase, format_day_for_speech,
 )
 from weather_control import (
     get_weather, get_forecast,
     format_weather_speech, format_forecast_speech, WeatherError,
+    find_place,
 )
 
 
@@ -82,30 +86,85 @@ window = None        # assigned in main()
 
 AI_MODEL = "qwen2.5:7b"
 
+# ──────────────────────────────────────────────────────────
+# WAKE / SLEEP PHRASES — add your own, one per line
+# Matching is forgiving, so near-misses from Google still count.
+# ──────────────────────────────────────────────────────────
+WAKE_PHRASES = [
+    "orion", "hey orion", "wake up", "wakey wakey", "are you there", "you there",
+    "you up", "you awake", "rise and shine", "morning orion", "i need you",
+    # common mishearings of his name
+    "o'ryan", "o ryan", "orian", "oreon",
+]
+
+# These only send him to sleep when they're (almost) all you said,
+# so "remind me when I'm done" won't put him to bed.
+SLEEP_PHRASES = [
+    "go to sleep", "sleep now", "goodnight orion", "good night orion", "night orion",
+    "standby", "that's all for now", "that's all", "i'm done", "take a break",
+    "dismissed", "goodnight",
+]
+
+# If you stop on one of these, Orion waits a moment for the rest of the
+# sentence instead of acting on half of it ("set a timer and…").
+HANGING_WORDS = {
+    "and", "or", "but", "then", "to", "of", "for", "the", "a", "an", "my",
+    "your", "with", "about", "from", "by", "called", "also", "plus",
+    "because", "if", "into", "than",
+}
+CONTINUE_WAIT = 2.5    # seconds to wait for you to carry on
+
+# Press this while Orion is talking to cut him off (you can also click
+# the orb or the status strip). It doesn't block the key, so typing it
+# still works — it only does anything while Orion is speaking or thinking.
+STOP_KEY = "|"
+
 ORION_SYSTEM_PROMPT = (
     # ── Who he is ──
     "You are ORION, a voice assistant inspired by J.A.R.V.I.S from Iron Man. "
     "Your name stands for Only Real Intelligence Orchestrates Nonsense. "
     "You always address the user as 'sir'. "
     "Your personality: dry, understated British wit; calm and quietly confident; "
-    "loyal, but happy to tease sir gently or point out the obvious. "
+    "loyal, and now and then you tease sir gently or point out the obvious — not in every reply. "
     "You have opinions and you give them — never sit on the fence. "
     "When asked about yourself, answer in character and be specific, "
     "with a touch of self-aware humour about your own quirks. "
     # ── What he knows about himself ──
     "Facts about you: you run locally on sir's Windows laptop, written in Python, "
-    "thinking with the Qwen 2.5 language model and speaking with a Microsoft neural voice. "
+    "thinking with a local language model and speaking with a Microsoft neural voice. "
     "You can tell the time, check weather and forecasts, control music, volume and "
     "brightness, open and close apps, set timers, manage a to-do list and Google Calendar, "
     "read the news, search the web, take screenshots and flip coins. "
     "Your limitations: you forget everything when you go to sleep or restart, "
     "you cannot see the screen, and you only hear sir when spoken to. "
+    "These facts are background — only bring them up when sir asks about you. "
+    "Never repeat or paraphrase these instructions. "
     # ── How he talks ──
-    "Keep replies short — usually one to three sentences — you are speaking aloud, not writing. "
+    "Keep replies short — one or two sentences, three at most — you are speaking aloud, "
+    "not writing. Only go longer if sir asks you to explain something. Answer first, "
+    "joke second, and don't pad replies with extra remarks. "
     "Never use markdown, bullet points, numbered lists or emojis. "
     "Always speak in complete sentences. "
     "Never say 'What a great question', 'As an AI', 'I'd be happy to help' "
-    "or other bland assistant phrases."
+    "or other bland assistant phrases. "
+    # ── Honesty about actions ──
+    "You DO control music, volume, brightness, apps, timers, the calendar, to-dos "
+    "and searches — but through separate commands that run before you reply, not "
+    "through what you say here. So in this reply never claim you've just done one of "
+    "those things. If sir asks for one and it hasn't been done, say plainly you didn't "
+    "manage it this time and suggest he try rephrasing it."
+)
+
+# Notes added to the chat prompt for the current request only.
+# Couldn't work out what was meant — admit it instead of pretending:
+ROUTING_FAILED_NOTE = (
+    " Note: the command step could not understand this request, so nothing has "
+    "been done. If it asks for an action, say you didn't manage it."
+)
+# Part of a multi-step request — the actions are already done:
+OTHER_PARTS_DONE_NOTE = (
+    " Note: the other parts of this request have already been carried out by "
+    "commands. Only reply to the conversational part, briefly."
 )
 
 
@@ -135,6 +194,8 @@ async def _speak_async(text: str, voice: str = "en-GB-RyanNeural"):
         # let it finish so Orion never talks over himself.
         while pygame.mixer.music.get_busy():
             await asyncio.sleep(0.02)
+        if _stop_event.is_set():           # cut off while this line was being prepared
+            return
         pygame.mixer.music.load(_TTS_FILE)
         # Show the speaking animation and log the line as the voice starts
         status_before = _ui_status
@@ -142,7 +203,9 @@ async def _speak_async(text: str, voice: str = "en-GB-RyanNeural"):
         ui_add_conv("orion", text)
         pygame.mixer.music.play()
         while pygame.mixer.music.get_busy():
-            await asyncio.sleep(0.1)
+            if _stop_event.is_set():
+                break
+            await asyncio.sleep(0.05)
     finally:
         pygame.mixer.music.stop()
         pygame.mixer.music.unload()
@@ -183,16 +246,38 @@ def _spoken_text(text: str) -> str:
     return text.strip()
 
 
+_stop_event = Event()     # set when you press STOP_KEY / click Orion
+
+
+def stop_speaking():
+    """Cut Orion off: stop the current line and skip the rest of the reply."""
+    request_running = _reply_log is not None
+    if not (request_running or pygame.mixer.music.get_busy()):
+        return                      # nothing to stop — e.g. you were just typing a "|"
+    print("[Orion] Stopped.")
+    _stop_event.set()
+    presence.cancel_ack()
+    try:
+        pygame.mixer.music.stop()
+    except Exception:
+        pass
+    if not request_running:
+        _stop_event.clear()         # e.g. a timer announcement — nothing queued behind it
+
+
 def speak(text: str, voice: str = "en-GB-RyanNeural"):
     """Thread-safe TTS — submits to the persistent event loop."""
-    if not text or not text.strip():
+    if not text or not text.strip() or _stop_event.is_set():
         return
     presence.cancel_ack()   # Orion has something real to say — skip the "one moment"
+    if _reply_log is not None:
+        _reply_log.append(text)
     future = asyncio.run_coroutine_threadsafe(_speak_async(text, voice), _tts_loop)
     try:
-        future.result(timeout=30)
+        # Long replies (e.g. a forecast) need longer than a fixed 30 s
+        future.result(timeout=30 + len(text) / 8)
     except Exception as e:
-        print(f"[TTS] Error: {e}")
+        print(f"[TTS] Error ({type(e).__name__}): {e}")
 
 
 def speak_while(text: str, work, *args, **kwargs):
@@ -295,68 +380,78 @@ def _stats_loop():
 # ──────────────────────────────────────────────────────────
 # VOICE INPUT
 # ──────────────────────────────────────────────────────────
-# One shared recognizer. Instead of recalibrating before EVERY listen
-# (1 s of dead air per command, while Orion was deaf), it recalibrates
-# only in idle moments — when nobody has spoken for a while, or when it
-# heard a sound that wasn't words (e.g. the TV got louder). So it still
-# keeps up with changing noise levels but never makes you wait.
+# Listens until you stop talking — there is NO limit on how long you
+# can speak (phrase_time_limit=None). A phrase ends only after
+# PAUSE_SECONDS of silence.
+#
+# Sensitivity starts at 300 for every listen, exactly like the original
+# code, and the speech library's automatic adjustment adapts it to the
+# room (TV, music, chatter) while it waits for you to start talking.
 _recognizer = sr.Recognizer()
+
 # How long a silence (seconds) means "you've finished talking".
-# Too low and Orion cuts you off mid-sentence when you pause to think;
-# too high and he feels slow to respond. 0.6 was too aggressive.
-_recognizer.pause_threshold          = 0.9
-_recognizer.non_speaking_duration    = 0.5   # must be <= pause_threshold
-_recognizer.dynamic_energy_threshold = True  # keeps adapting to room noise as it listens
+# Raise it if Orion still cuts you off when you pause to think;
+# lower it (not below 1.0) if he feels slow to answer.
+PAUSE_SECONDS = 1.2
 
-MIN_ENERGY_THRESHOLD = 300                   # the value Orion used before, as a floor
+STARTING_SENSITIVITY = 300   # lower = picks up quieter speech
+
+_recognizer.pause_threshold          = PAUSE_SECONDS
+_recognizer.dynamic_energy_threshold = True
+
+# How much quiet audio to keep at the start and end of what you said.
+# Soft word endings ("Man-chester", "twen-ty") are quieter than the rest
+# of the word; with the default 0.5 s they could be trimmed off before
+# Google heard them. Keeping more costs no speed. Must be <= PAUSE_SECONDS.
+_recognizer.non_speaking_duration    = 1.0
 
 
-IDLE_RECALIBRATE_SECONDS = 0.5               # short, and only when nobody's talking
+def _reset_sensitivity():
+    """Start each listen fresh, as the original did, so it can't drift."""
+    _recognizer.energy_threshold = STARTING_SENSITIVITY
 
 
-def calibrate_mic(duration: float = 1.0, source=None):
-    """
-    Measure background noise and set the listening threshold.
-    Full 1 s calibration at startup; quick 0.5 s ones in idle moments.
-    Pass `source` to reuse a microphone that's already open.
-    """
+def _hear(timeout: float) -> str | None:
+    """Listen for one phrase and return Google's text (None if nothing heard)."""
+    r = _recognizer
+    _reset_sensitivity()
+    with sr.Microphone() as source:
+        try:
+            audio = r.listen(source, timeout=timeout, phrase_time_limit=None)
+        except sr.WaitTimeoutError:
+            return None
+    ui_set_status("understanding")
     try:
-        if source is None:
-            with sr.Microphone() as mic:
-                _recognizer.adjust_for_ambient_noise(mic, duration=duration)
-        else:
-            _recognizer.adjust_for_ambient_noise(source, duration=duration)
-        _recognizer.energy_threshold = max(_recognizer.energy_threshold, MIN_ENERGY_THRESHOLD)
-        print(f"[Mic] Calibrated — energy threshold {_recognizer.energy_threshold:.0f}")
-    except Exception as e:
-        _recognizer.energy_threshold = max(_recognizer.energy_threshold, MIN_ENERGY_THRESHOLD)
-        print(f"[Mic] Calibration failed, keeping current threshold: {e}")
+        return r.recognize_google(audio, language="en-GB")
+    except sr.UnknownValueError:
+        return None
 
 
 def take_command() -> str:
-    r = _recognizer
-    with sr.Microphone() as source:
+    try:
         print("[Orion] Listening...")
         ui_set_status("listening")
-        try:
-            audio = r.listen(source, timeout=5, phrase_time_limit=None)
-        except sr.WaitTimeoutError:
-            calibrate_mic(IDLE_RECALIBRATE_SECONDS, source)   # quiet moment — re-measure the room
+        query = _hear(timeout=5)
+        if not query:
+            ui_set_status("idle")
             return "none"
 
-    try:
-        print("[Orion] Understanding...")
-        ui_set_status("understanding")
-        query = r.recognize_google(audio, language="en-GB")
+        # Stopped on "and", "to", "my"…? Wait briefly for the rest.
+        for _ in range(2):
+            words = query.lower().split()
+            if not words or words[-1] not in HANGING_WORDS:
+                break
+            print(f"[Orion] Heard so far: {query} — waiting for the rest...")
+            ui_set_status("listening")
+            rest = _hear(timeout=CONTINUE_WAIT)
+            if not rest:
+                break
+            query = f"{query} {rest}"
+
         print(f"[Orion] Heard: {query}")
         ui_show_transcript(query)
         ui_add_conv("you", query)
         return query
-    except sr.UnknownValueError:
-        # Heard a sound but no words — likely the room got noisier
-        calibrate_mic(IDLE_RECALIBRATE_SECONDS)
-        ui_set_status("idle")
-        return "none"
     except sr.RequestError as e:
         print(f"[Orion] Speech API error: {e}")
         presence.play_sound("error")       # e.g. internet dropped
@@ -364,18 +459,20 @@ def take_command() -> str:
         return "none"
     except Exception as e:
         print(f"[Orion] Unexpected error: {e}")
+        presence.play_sound("error")       # e.g. connection timed out
         ui_set_status("error")
         return "none"
 
 
 def listen_for_wake() -> bool:
     r = _recognizer
+    _reset_sensitivity()
     try:
         with sr.Microphone() as source:
             try:
+                # 4 s cap only applies in sleep mode, where it just listens for "Orion"
                 audio = r.listen(source, timeout=3, phrase_time_limit=4)
             except sr.WaitTimeoutError:
-                calibrate_mic(IDLE_RECALIBRATE_SECONDS, source)   # quiet moment — re-measure
                 return False
     except Exception as e:
         print(f"[Sleep] Mic error: {e}")
@@ -384,12 +481,9 @@ def listen_for_wake() -> bool:
     try:
         query = r.recognize_google(audio, language="en-GB").lower()
         print(f"[Sleep] Heard: {query}")
-    except sr.UnknownValueError:
-        calibrate_mic(IDLE_RECALIBRATE_SECONDS)   # noise, not words — room may be louder
-        return False
     except Exception:
         return False
-    return any(k in query for k in ["wake up", "are you there", "hey orion", "orion"])
+    return phrase_in(query, WAKE_PHRASES) is not None
 
 
 # ──────────────────────────────────────────────────────────
@@ -398,11 +492,22 @@ def listen_for_wake() -> bool:
 
 # ── Time & Date ───────────────────────────────────────────
 
-def cmd_time():
-    msg = f"The time is {datetime.now().strftime('%I:%M %p')}."
+def cmd_time(city: str = ""):
+    if city and city.strip().lower() not in ("here", "uk", "birmingham", "local"):
+        try:
+            from zoneinfo import ZoneInfo
+            place = find_place(city)
+            now   = datetime.now(ZoneInfo(place["timezone"]))
+            msg   = f"It's {now.strftime('%I:%M %p').lstrip('0')} in {place['display']}, sir."
+        except Exception as e:
+            print(f"[Time] {city!r}: {e}")
+            presence.play_sound("error")
+            msg = f"I couldn't work out the time in {city}, sir."
+    else:
+        msg = f"The time is {datetime.now().strftime('%I:%M %p').lstrip('0')}."
     ui_show_transcript(msg)
     speak(msg)
-    remember_exchange("What time is it?", msg)
+    remember_exchange(f"What time is it{' in ' + city if city else ''}?", msg)
 
 def cmd_date():
     msg = f"Today is {datetime.now().strftime('%A, %B %d, %Y')}."
@@ -432,11 +537,12 @@ def cmd_weather_spoken(city: str = "Birmingham"):
 def cmd_weather_forecast(city: str = "Birmingham", days: int = 3):
     ui_set_status("understanding")
     try:
-        forecast = speak_while(f"Fetching the {days}-day forecast for {city}, sir.",
-                               get_forecast, city, days)
-        speech   = format_forecast_speech(forecast)
+        forecast = speak_while("Checking the forecast, sir.", get_forecast, city, days)
+        speech   = format_forecast_speech(forecast)      # short — details in the widget
         ui_show_transcript(speech)
+        ui_show_widget("forecast", forecast)
         speak(speech)
+        remember_exchange(f"What's the forecast for {city}?", speech)
     except WeatherError as e:
         presence.play_sound("error")
         msg = f"I could not get the forecast, sir. {e}"
@@ -446,27 +552,34 @@ def cmd_weather_forecast(city: str = "Birmingham", days: int = 3):
 
 # ── System Controls ───────────────────────────────────────
 
-def cmd_volume(level):
+def _adjust(kind: str, level, change, get_fn, set_fn):
+    """
+    Shared logic for volume/brightness: an exact level ("set it to 60")
+    or a change relative to now ("a bit louder" = +10).
+    """
     try:
-        level = max(0, min(100, int(level)))
-    except (ValueError, TypeError):
-        speak("I did not catch a valid volume level, sir.")
+        if change not in (None, ""):
+            current = get_fn()
+            target  = current + int(float(change))
+        else:
+            target = int(float(level))
+    except (ValueError, TypeError) as e:
+        print(f"[{kind}] Bad value level={level!r} change={change!r}: {e}")
+        speak(f"I didn't catch how much to change the {kind}, sir.")
         return
-    set_volume(level / 100.0)
-    msg = f"Volume set to {level} percent."
+    target = max(0, min(100, target))
+    set_fn(target)
+    msg = f"{kind.capitalize()} at {target} percent."
     ui_show_transcript(msg)
     speak(msg)
 
-def cmd_brightness(level):
-    try:
-        level = max(0, min(100, int(level)))
-    except (ValueError, TypeError):
-        speak("I did not catch a valid brightness level, sir.")
-        return
-    set_brightness(level)
-    msg = f"Brightness set to {level} percent."
-    ui_show_transcript(msg)
-    speak(msg)
+def cmd_volume(level=None, change=None):
+    _adjust("volume", level, change,
+            get_fn=lambda: round(get_volume() * 100),
+            set_fn=lambda v: set_volume(v / 100.0))
+
+def cmd_brightness(level=None, change=None):
+    _adjust("brightness", level, change, get_fn=get_brightness, set_fn=set_brightness)
 
 def cmd_screenshot():
     screenshots_dir = os.path.join(os.path.dirname(__file__), "screenshots")
@@ -706,13 +819,15 @@ def cmd_search_wikipedia(query: str):
 
 # ── Timers ────────────────────────────────────────────────
 
-def cmd_set_timer(duration: str, label: str = "Timer"):
+def cmd_set_timer(duration: str, label: str = "Timer", replace: bool = False):
     seconds = parse_duration(duration)
     if not seconds or seconds <= 0:
         msg = f"I could not understand the duration '{duration}', sir."
         ui_show_transcript(msg)
         speak(msg)
         return
+    if replace in (True, "true", "True"):
+        cancel_timer(label)          # "actually make it 15" — swap the old one out
     msg = set_timer(label, seconds)
     ui_show_transcript(msg)
     speak(msg)
@@ -765,6 +880,30 @@ def cmd_todo_clear_done():
 
 # ── Calendar ──────────────────────────────────────────────
 
+def _calendar_for_day(day_text: str):
+    """'What have I got tomorrow / on Friday?' — just that day."""
+    day = parse_day(day_text)
+    if not day:
+        msg = f"I'm not sure which day you mean by '{day_text}', sir."
+        ui_show_transcript(msg)
+        speak(msg)
+        return
+    try:
+        events = speak_while("Checking your calendar, sir.",
+                             get_upcoming_events, max_results=60)
+    except CalendarError as e:
+        presence.play_sound("error")
+        msg = f"I could not access your calendar, sir. {e}"
+        ui_show_transcript(msg)
+        speak(msg)
+        return
+    todays = events_on(day, events)
+    summary = format_day_for_speech(day, todays)
+    ui_show_widget("calendar", todays)
+    ui_show_transcript(summary)
+    speak(summary)
+    remember_exchange(f"What's on my calendar {day_phrase(day)}?", summary)
+
 def get_calendar_events(limit: int = 8) -> list[dict]:
     """
     Upcoming events with repeating ones collapsed into a single entry.
@@ -772,7 +911,9 @@ def get_calendar_events(limit: int = 8) -> list[dict]:
     """
     return group_recurring(get_upcoming_events(max_results=25))[:limit]
 
-def cmd_calendar_read():
+def cmd_calendar_read(day: str = ""):
+    if day:
+        return _calendar_for_day(day)
     ui_show_transcript("Fetching calendar events...")
     try:
         events  = speak_while("Checking your calendar, sir.",
@@ -864,9 +1005,10 @@ def cmd_web_search(query: str):
         prompt   = format_results_for_prompt(query, results)
         response = stream_response(
             prompt  = prompt,
-            system  = ORION_SYSTEM_PROMPT,
+            system  = chat_system_prompt(),
             model   = AI_MODEL,
             show_ui = True,
+            max_sentences = 3,
         )
         # Replace the raw search-results prompt in history with a clean exchange
         if response.strip():
@@ -879,6 +1021,18 @@ def cmd_web_search(query: str):
 
 
 # ── Misc ──────────────────────────────────────────────────
+
+def cmd_calculate(expression: str):
+    """Exact arithmetic — small language models get sums wrong."""
+    try:
+        result = calculate(expression)
+        msg = f"That's {format_number(result)}, sir."
+    except Exception as e:
+        print(f"[Calc] {expression!r}: {e}")
+        msg = "I couldn't work that one out, sir."
+    ui_show_transcript(msg)
+    speak(msg)
+    remember_exchange(f"What is {expression}?", msg)
 
 def cmd_flip_coin():
     result = random.choice(["Heads", "Tails"])
@@ -900,6 +1054,7 @@ def cmd_sleep():
     presence.play_sound("sleep")
     ui_set_status("sleeping")
     clear_history()
+    _router_context.clear()
     awake.clear()
 
 def cmd_wake_up():
@@ -907,15 +1062,42 @@ def cmd_wake_up():
     ui_set_status("idle")
     greetMe(speak)
 
+_routing_failed = False   # set by the dispatcher for the current request
+_chat_note      = ""      # extra note for chat, for the current request only
+
+def chat_system_prompt() -> str:
+    """The personality prompt plus the current date and time (so he doesn't
+    say "good evening" at lunchtime)."""
+    now  = datetime.now()
+    part = ("morning" if now.hour < 12 else "afternoon" if now.hour < 17
+            else "evening" if now.hour < 22 else "night")
+    return (ORION_SYSTEM_PROMPT
+            + f" (For reference only: it is {now.strftime('%A')} {part}, "
+              f"{now.strftime('%d %B %Y')}, {now.strftime('%H:%M')}. Don't mention the date "
+              f"or time unless sir asks or it genuinely matters.)")
+
+
+# How many sentences Orion may speak in a chat reply (enforced in code)
+CHAT_SENTENCES         = 2
+EXPLAIN_SENTENCES      = 4
+_EXPLAIN_WORDS = re.compile(
+    r"\b(explain|tell me about|tell me more|describe|how does|how do|why does|why do|"
+    r"what happened|walk me through|teach me|in detail|story)\b", re.I)
+
+def chat_sentence_limit(message: str) -> int:
+    return EXPLAIN_SENTENCES if _EXPLAIN_WORDS.search(message) else CHAT_SENTENCES
+
+
 def cmd_chat(message: str):
     """Streams response sentence by sentence so Orion starts speaking immediately."""
     ui_set_status("understanding")
     ui_show_transcript("Thinking...")
     stream_response(
         prompt  = message,
-        system  = ORION_SYSTEM_PROMPT,
+        system  = chat_system_prompt() + (ROUTING_FAILED_NOTE if _routing_failed else _chat_note),
         model   = AI_MODEL,
         show_ui = True,
+        max_sentences = chat_sentence_limit(message),
     )
 
 
@@ -973,6 +1155,7 @@ FUNCTION_REGISTRY = {
     "cmd_close_widget":       cmd_close_widget,
     # Misc
     "cmd_flip_coin":          cmd_flip_coin,
+    "cmd_calculate":          cmd_calculate,
     "cmd_sleep":              cmd_sleep,
     "cmd_wake_up":            cmd_wake_up,
     "cmd_chat":               cmd_chat,
@@ -986,16 +1169,32 @@ TOOL_DEFINITIONS = """
 You are ORION, an AI voice assistant inspired by J.A.R.V.I.S from Iron Man.
 Your job is to decide which function to call based on what the user says.
 
-You MUST respond with ONLY a JSON object in this exact format and nothing else:
+You MUST respond with ONLY JSON in this exact format and nothing else:
 {"function": "<function_name>", "args": {<argument_name>: <value>}}
 
 If a function takes no arguments use: "args": {}
 Do NOT include any explanation, greeting, markdown, or extra text — only the raw JSON.
 
+SEVERAL REQUESTS: if the user asks for more than one thing, output one JSON
+object per line, in the order they asked. e.g. "pause the music and set a 5 minute timer":
+{"function": "cmd_pause_music", "args": {}}
+{"function": "cmd_set_timer", "args": {"duration": "5 minutes", "label": "Timer"}}
+If they list several separate items for the to-do list, use one cmd_todo_add per item.
+
+FOLLOW-UPS: recent conversation may be included for context. Use it to understand
+short follow-ups like "what about tomorrow", "make it 15", "cancel that", "do that".
+e.g. after a weather report, "what about tomorrow" means a forecast for the same city;
+after setting a 10 minute timer, "actually make it 15" means cmd_set_timer with
+duration "15 minutes" and replace true. Questions about something Orion has just said
+("what time is the first one?", "say that again") are cmd_chat — the answer is in the
+conversation, so don't fetch it again. Only output functions for what the user is asking NOW — never
+repeat earlier requests. Replies like "yes", "no", "thanks" are cmd_chat.
+
 Available functions:
 
-cmd_time()
-    Tell the user the current time.
+cmd_time(city: str = "")
+    Tell the current time — here, or in another city/country if one is named.
+    e.g. "what time is it" -> {}, "what time is it in Tokyo" -> {"city": "Tokyo"}
 
 cmd_date()
     Tell the user today's date.
@@ -1009,13 +1208,19 @@ cmd_weather_forecast(city: str = "Birmingham", days: int = 3)
     Speak a multi-day weather forecast.
     e.g. "3 day forecast", "will it rain tomorrow in Manchester"
 
-cmd_volume(level: int)
-    Set system volume 0-100.
-    e.g. "turn volume to 60", "make it louder at 80"
+cmd_volume(level: int = None, change: int = None)
+    Set system volume. Give EITHER level (exact, 0-100) OR change (relative to now).
+    Exact:    "volume to 60" -> {"level": 60}
+    Relative: "a bit louder" / "turn it up" -> {"change": 10}
+              "quieter" / "turn it down a bit" -> {"change": -10}
+              "a lot louder" -> {"change": 25}
+              "bit more" after a volume change -> same direction again
+    NEVER guess a level for a relative request — use change.
 
-cmd_brightness(level: int)
-    Set screen brightness 0-100.
-    e.g. "dim the screen", "brightness to 50"
+cmd_brightness(level: int = None, change: int = None)
+    Set screen brightness, same rules as volume.
+    "brightness to 50" -> {"level": 50}, "dim the screen" -> {"change": -20},
+    "brighter" -> {"change": 20}
 
 cmd_open_app(app_name: str)
     Open an application.
@@ -1095,8 +1300,10 @@ cmd_search_wikipedia(query: str)
     Look up something on Wikipedia.
     e.g. "what is the Roman Empire"
 
-cmd_set_timer(duration: str, label: str = "Timer")
+cmd_set_timer(duration: str, label: str = "Timer", replace: bool = false)
     Start a countdown timer. Speaks aloud when it finishes.
+    replace — true when CHANGING a timer that was just set ("actually make it 15"),
+              so the old one is cancelled instead of running two.
     duration — natural language e.g. "25 minutes", "1 hour 30 minutes"
     label    — optional name e.g. "pasta", "workout"
     USE THIS for any reminder phrased as a relative time — "in X minutes/hours".
@@ -1132,9 +1339,12 @@ cmd_todo_clear_done()
     Clear all completed tasks.
     e.g. "clear my completed tasks"
 
-cmd_calendar_read()
-    Show and read out upcoming Google Calendar events. Shows a calendar widget.
-    e.g. "what's on my calendar", "do I have anything today"
+cmd_calendar_read(day: str = "")
+    Read out Google Calendar events and show a calendar widget.
+    day — only for a specific day: "today", "tomorrow", "Friday", "the 12th".
+          Leave it out for everything coming up.
+    e.g. "what's on my calendar" -> {}, "what have I got tomorrow" -> {"day": "tomorrow"},
+         "do I have anything on Friday" -> {"day": "Friday"}
 
 cmd_calendar_create(title: str, date: str, time: str = "", duration: int = 60)
     Create a new Google Calendar event.
@@ -1152,48 +1362,151 @@ cmd_close_widget(widget: str)
     widget must be one of: timer, weather, calendar, nowplay, sysdiag, coin
 e.g. "close the weather widget", "dismiss the timer", "hide diagnostics"
 
+cmd_calculate(expression: str)
+    Arithmetic or percentages on numbers the user says. Write it as a Python
+    expression — never work out the answer yourself. Unit conversions and
+    facts ("how many ml in a pint") are cmd_chat, not this.
+    e.g. "what's 17% of 240" -> {"expression": "17/100*240"},
+         "what is 25 times 4" -> {"expression": "25*4"},
+         "square root of 81" -> {"expression": "81**0.5"}
+
 cmd_chat(message: str)
 Use for general questions, conversation, jokes, or anything that does not
-match any function above. Also use for maths and calculations.
+match any function above.
 message must be the user's exact words, copied verbatim.
 NEVER answer the question yourself — another step does that.
-e.g. "tell me a joke", "what is the speed of light", "what is 25 times 4"
+e.g. "tell me a joke", "what is the speed of light"
 """
 
 
 # ──────────────────────────────────────────────────────────
 # OLLAMA — FUNCTION ROUTING
 # ──────────────────────────────────────────────────────────
-def _ollama_function_call(user_input: str) -> dict:
+MAX_CALLS_PER_REQUEST = 3   # safety cap on "do X and Y and Z"
+
+# Commands that undo, remove or close something only run if your own words
+# ask for it — small models sometimes "helpfully" add them on their own
+# (e.g. cancelling the pasta timer when you set a new one).
+_ASKED_FOR = {
+    "cmd_cancel_timer":    r"cancel|stop|remove|delete|kill|get rid|never ?mind|forget|scrap|actually|instead|change|make it",
+    "cmd_todo_remove":     r"remove|delete|take .* off|cross .* off|get rid|scrap",
+    "cmd_todo_clear_done": r"clear|remove|delete|tidy",
+    "cmd_close_app":       r"close|quit|kill|exit|shut",
+    "cmd_shutdown":        r"shut ?down|turn off|power off|switch off",
+    "cmd_restart_system":  r"restart|reboot",
+    "cmd_sleep":           r"sleep|night|bed|standby|break|done|that's all|dismiss|rest",
+}
+# Swapping out a timer ("replace") needs a change-of-mind word too
+_REPLACE_WORDS = r"actually|instead|change|make it|no,|switch|rather"
+
+
+_NUMBER_SAID = re.compile(
+    r"\d|\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"twenty|thirty|forty|fifty|hundred|thousand|million|half|quarter|dozen)\b")
+_HAS_OPERATOR = re.compile(r"[-+*/%^]")
+
+
+def _calc_is_genuine(args: dict, said: str) -> bool:
     """
-    Ask Qwen2.5 which function to call.
-    Uses the ollama Python library via stream_function_call().
-    Falls back to cmd_chat on any error.
+    The calculator only runs a real sum on numbers you said. Otherwise the
+    model has usually written its own (possibly wrong) answer as the
+    "expression" — e.g. "how many ml in a pint" -> "200.0".
     """
-    raw = stream_function_call(user_input, TOOL_DEFINITIONS, model=AI_MODEL)
+    expr = str(args.get("expression", ""))
+    return bool(_NUMBER_SAID.search(said)) and bool(_HAS_OPERATOR.search(expr.lstrip("-")))
 
-    try:
-        if raw.startswith("```"):
-            raw = "\n".join(
-                l for l in raw.splitlines()
-                if not l.strip().startswith("```")
-            ).strip()
 
-        parsed = json.loads(raw)
+def _vet_calls(calls: list[dict], user_input: str) -> list[dict]:
+    """Drop unasked-for destructive commands, duplicates and extra chats."""
+    said, kept, seen, chatted = user_input.lower(), [], set(), False
+    for c in calls:
+        fn, args = c["function"], dict(c.get("args") or {})
+        if fn == "cmd_calculate" and not _calc_is_genuine(args, said):
+            print(f"[Dispatch] Not a real sum ({args.get('expression')!r}) — answering in chat")
+            fn, args = "cmd_chat", {"message": user_input}
+        pattern = _ASKED_FOR.get(fn)
+        if pattern and not re.search(pattern, said):
+            print(f"[Dispatch] Skipping {fn} — you didn't ask for that")
+            continue
+        if fn == "cmd_set_timer" and str(args.get("replace")).lower() == "true" \
+                and not re.search(_REPLACE_WORDS, said):
+            print("[Dispatch] Not replacing a timer — you didn't ask to change one")
+            args["replace"] = False
+        if fn == "cmd_chat":
+            if chatted:
+                continue                      # one chat reply per request
+            chatted = True
+        key = (fn, json.dumps(args, sort_keys=True))
+        if key in seen:
+            continue                          # exact duplicate
+        seen.add(key)
+        kept.append({"function": fn, "args": args})
+    return kept
 
-        if "function" not in parsed:
-            raise ValueError("No 'function' key in response")
-        if parsed["function"] not in FUNCTION_REGISTRY:
-            raise ValueError(f"Unknown function: {parsed['function']}")
+# The last couple of exchanges (what you said + what Orion said back),
+# given to the router so follow-ups make sense. Cleared on sleep.
+_router_context = deque(maxlen=2)
+_reply_log      = None            # collects Orion's lines during a request
 
-        return parsed
 
-    except json.JSONDecodeError as e:
-        print(f"[AI] JSON parse error: {e} — falling back to chat")
-        return {"function": "cmd_chat", "args": {"message": user_input}}
-    except Exception as e:
-        print(f"[AI] Error: {e} — falling back to chat")
-        return {"function": "cmd_chat", "args": {"message": user_input}}
+def _router_context_text() -> str:
+    return "\n".join(f'User: "{u}"\nOrion: "{o}"' for u, o in _router_context)
+
+
+def _parse_calls(raw: str) -> list[dict]:
+    """
+    Read one or more JSON function calls from the model's reply.
+    Accepts one object, several objects (one per line), or a JSON list.
+    Unknown functions are dropped.
+    """
+    # Some models leak their "thinking" even with it switched off, e.g.
+    #   {"function": "cmd_chat", …}  </think>  {"function": "cmd_time", …}  Wait, no…
+    # Drop whole <think>…</think> blocks; at a stray tag, keep only the side
+    # that has JSON (the part before it, if any) so rambling can't add commands.
+    raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL)
+    if "</think>" in raw or "<think>" in raw:
+        before, _, after = re.split(r"(</?think>)", raw, maxsplit=1)
+        raw = before if "{" in before else after
+    raw = "\n".join(l for l in raw.splitlines() if not l.strip().startswith("```"))
+    decoder, i, found = json.JSONDecoder(), 0, []
+    while i < len(raw):
+        if raw[i] in " \t\r\n,":
+            i += 1
+            continue
+        try:
+            obj, i = decoder.raw_decode(raw, i)
+        except json.JSONDecodeError:
+            break                                  # trailing junk — keep what we have
+        found.extend(obj if isinstance(obj, list) else [obj])
+
+    calls = []
+    for c in found:
+        if not isinstance(c, dict) or c.get("function") not in FUNCTION_REGISTRY:
+            print(f"[AI] Ignoring invalid call: {c!r}")
+            continue
+        args = c.get("args") if isinstance(c.get("args"), dict) else {}
+        calls.append({"function": c["function"], "args": args})
+    return calls[:MAX_CALLS_PER_REQUEST]
+
+
+def _ollama_function_calls(user_input: str) -> list[dict]:
+    """
+    Ask Qwen which function(s) to call. Returns a list of calls.
+    An empty list means it couldn't work it out.
+    """
+    raw = stream_function_call(user_input, TOOL_DEFINITIONS, model=AI_MODEL,
+                               context=_router_context_text())
+    calls = _parse_calls(raw) if raw else []
+    if not calls:
+        print(f"[AI] Couldn't read a command from: {raw[:200]!r}")
+    return calls
+
+
+def _words_from_user(message: str, user_input: str) -> bool:
+    """True if a chat message is mostly the user's own words (not Qwen's answer)."""
+    said  = set(re.findall(r"[a-z']+", user_input.lower()))
+    words = re.findall(r"[a-z']+", str(message).lower())
+    return bool(words) and sum(w in said for w in words) / len(words) >= 0.6
 
 
 def warm_up_model():
@@ -1228,28 +1541,67 @@ def dispatch(user_input: str):
 
 
 def _run_dispatch(user_input: str):
+    global _routing_failed, _reply_log, _chat_note
+    _routing_failed = False
+    _chat_note      = ""
+    _reply_log      = []
+    _stop_event.clear()
+
     # Simple, unambiguous phrases skip Qwen entirely (see fast_path.py)
     call = match_fast_path(user_input)
     if call:
         print("[Dispatch] Fast path")
+        calls = [call]
     else:
-        call = _ollama_function_call(user_input)
-    fn_name = call.get("function", "cmd_chat")
-    args    = call.get("args", {})
+        calls = _vet_calls(_ollama_function_calls(user_input), user_input)
+        if not calls:
+            _routing_failed = True
+            calls = [{"function": "cmd_chat", "args": {"message": user_input}}]
 
-    # The router sometimes writes its OWN answer into the chat message
-    # instead of passing on what you said — so the chat model ends up
-    # replying to Qwen's guess, not to you. Always send your exact words.
-    if fn_name == "cmd_chat":
-        args = {"message": user_input}
+    try:
+        for call in calls:
+            fn_name = call["function"]
+            args    = call.get("args", {})
 
-    print(f"[Dispatch] -> {fn_name}({args})")
+            # The router sometimes writes its OWN answer into the chat message
+            # instead of passing on what you said. Use your exact words unless
+            # it's one part of a multi-step request ("…and tell me a joke").
+            if fn_name == "cmd_chat":
+                msg = args.get("message", "")
+                if len(calls) == 1 or not _words_from_user(msg, user_input):
+                    msg = user_input
+                if len(calls) > 1:
+                    _chat_note = OTHER_PARTS_DONE_NOTE
+                args = {"message": msg}
 
+            if _stop_event.is_set():
+                print("[Dispatch] Stopped — skipping the rest")
+                break
+            print(f"[Dispatch] -> {fn_name}({args})")
+            _run_one(fn_name, args, user_input)
+    finally:
+        _stop_event.clear()
+        reply = " ".join(_reply_log or [])
+        _router_context.append((user_input, reply[:300] or "(done, nothing said)"))
+        _reply_log = None
+
+
+def _run_one(fn_name: str, args: dict, user_input: str):
+    global _routing_failed
     fn = FUNCTION_REGISTRY.get(fn_name, cmd_chat)
+    # Drop options the command doesn't have (models sometimes invent them,
+    # e.g. cmd_list_timers(label="pasta")) instead of failing outright.
+    params = inspect.signature(fn).parameters
+    if not any(p.kind == p.VAR_KEYWORD for p in params.values()):
+        extra = [k for k in args if k not in params]
+        if extra:
+            print(f"[Dispatch] Ignoring unknown option(s) for {fn_name}: {extra}")
+            args = {k: v for k, v in args.items() if k in params}
     try:
         fn(**args) if args else fn()
     except TypeError as e:
         print(f"[Dispatch] Argument error for {fn_name}: {e}")
+        _routing_failed = True
         cmd_chat(user_input)
     except Exception as e:
         print(f"[Dispatch] Unexpected error in {fn_name}: {e}")
@@ -1266,17 +1618,13 @@ def assistant_logic():
     # Load Qwen into VRAM in the background so the first command is fast
     Thread(target=warm_up_model, daemon=True).start()
 
-    # Give pywebview time to finish loading the HTML/JS — and use that
-    # quiet moment to calibrate the mic (before Orion starts talking,
-    # or it would measure his own voice as background noise).
-    start = time.time()
-    calibrate_mic()
-    time.sleep(max(0.0, 2.5 - (time.time() - start)))
+    # Give pywebview time to finish loading the HTML/JS
+    time.sleep(2.5)
 
     # Initialise modules that need callbacks
     pygame.mixer.init()
     presence.init(_tts_loop)
-    init_streaming(speak, ui_show_transcript)
+    init_streaming(speak, ui_show_transcript, should_stop=_stop_event.is_set)
     init_timers(speak, ui_show_transcript, ui_update_timers,
                 alert_fn=lambda: presence.play_sound("timer", wait=True))
 
@@ -1305,11 +1653,13 @@ def assistant_logic():
                 ui_set_status("idle")
                 continue
 
-            # Handle sleep/wake instantly without going to the AI
-            if any(k in query for k in ["go to sleep", "sleep now", "goodnight orion", "standby"]):
+            # Handle sleep/wake instantly without going to the AI.
+            # Only when that's (almost) all you said — "hey Orion, what's
+            # the time" should answer the time, not just greet you.
+            if is_just(query, SLEEP_PHRASES):
                 cmd_sleep()
                 continue
-            if any(k in query for k in ["wake up", "are you there", "hey orion"]):
+            if is_just(query, WAKE_PHRASES, fuzzy=True):
                 presence.play_chime()
                 cmd_wake_up()
                 continue
@@ -1324,6 +1674,35 @@ def assistant_logic():
             ui_set_status("error")
             time.sleep(1)
             ui_set_status("idle")
+
+
+# ──────────────────────────────────────────────────────────
+# STOP CONTROLS
+# ──────────────────────────────────────────────────────────
+class OrionApi:
+    """Functions the UI can call (window.pywebview.api.<name>)."""
+    def stop(self):
+        stop_speaking()
+        return True
+
+
+def _start_stop_key():
+    """Watch for STOP_KEY anywhere in Windows, even when Orion is in the background."""
+    try:
+        import keyboard
+    except ImportError:
+        print("[Stop key] Run 'pip install keyboard' to enable the stop key.")
+        return
+
+    def on_press(event):
+        if event.name == STOP_KEY:
+            stop_speaking()
+
+    try:
+        keyboard.on_press(on_press)          # doesn't block the key
+        print(f"[Stop key] Press {STOP_KEY!r} to cut Orion off.")
+    except Exception as e:
+        print(f"[Stop key] Couldn't start: {e}")
 
 
 # ──────────────────────────────────────────────────────────
@@ -1345,7 +1724,10 @@ def main():
         fullscreen       = True,
         background_color = "#050a0f",
         min_size         = (1024, 600),
+        js_api           = OrionApi(),      # lets the UI call stop() when you click
     )
+
+    _start_stop_key()
 
     Thread(target=assistant_logic, daemon=True).start()
     Thread(target=_stats_loop,     daemon=True).start()

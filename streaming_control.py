@@ -48,21 +48,71 @@ _history: list[dict] = []
 MAX_HISTORY_TURNS = 10
 
 # Sentence-ending punctuation
-_SENTENCE_END = re.compile(r'[.!?]+')
+# Sentence end = . ! ? followed by a space. Requiring the space means
+# decimals like "40.8" or "568.26" are never split ("40. 8"), and while
+# streaming we wait for the next word before deciding a sentence ended.
+_SENTENCE_END = re.compile(r'[.!?]+(?=\s)')
+
+# Leaked "thinking" tags from newer models — never spoken or remembered
+_THINK_TAG = re.compile(r"</?think>")
 
 # How long the model stays in VRAM after the last request. Ollama's
 # default is 5 minutes; after that the next command waits several
 # seconds to reload. -1 = never unload, "0" = unload immediately.
 KEEP_ALIVE = "10m"
 
+# Newer models (Qwen3 / Qwen3.5 …) "think" silently before answering,
+# which adds a delay to every reply — bad for a voice assistant.
+# False turns that off. Models without a thinking mode are unaffected.
+THINKING = False
+
+_think_supported = True   # flips to False if this model/library rejects the option
+
+
+def _ollama_chat(**kwargs):
+    """
+    ollama.chat() with thinking switched off where possible.
+    Falls back silently if the model has no thinking mode, or the
+    installed ollama library is too old to know the option.
+    """
+    global _think_supported
+    if _think_supported:
+        try:
+            result = ollama.chat(think=THINKING, **kwargs)
+            if kwargs.get("stream"):
+                # A streamed reply only contacts Ollama when first read, so read
+                # the first piece here — any "no thinking mode" error shows up now.
+                first = next(result, None)
+                return _chain(first, result)
+            return result
+        except TypeError:
+            print("[AI] ollama library too old for 'think' — run: pip install -U ollama")
+            _think_supported = False
+        except Exception as e:
+            if "think" not in str(e).lower():
+                raise
+            print(f"[AI] {kwargs.get('model')} has no thinking mode — fine, carrying on")
+            _think_supported = False
+    return ollama.chat(**kwargs)
+
+
+def _chain(first, rest):
+    if first is not None:
+        yield first
+    yield from rest
+
 
 # ── Init ──────────────────────────────────────────────────
 
-def init(speak_fn, ui_transcript_fn):
+_should_stop_fn = None    # returns True when the user has cut Orion off
+
+
+def init(speak_fn, ui_transcript_fn, should_stop=None):
     """Call once from main.py after defining speak and ui_show_transcript."""
-    global _speak_fn, _ui_transcript_fn
+    global _speak_fn, _ui_transcript_fn, _should_stop_fn
     _speak_fn         = speak_fn
     _ui_transcript_fn = ui_transcript_fn
+    _should_stop_fn   = should_stop
 
 
 # ── History management ────────────────────────────────────
@@ -134,7 +184,7 @@ def _split_sentences(buffer: str) -> tuple[list[str], str]:
         if sentence:
             sentences.append(sentence)
         last_end = end
-    leftover = buffer[last_end:].strip()
+    leftover = buffer[last_end:].lstrip()   # keep trailing spaces, or words get glued together
     return sentences, leftover
 
 
@@ -166,9 +216,12 @@ def stream_response(
     system:  str,
     model:   str  = "qwen2.5:7b",
     show_ui: bool = True,
+    max_sentences: int | None = None,
 ) -> str:
     """
     Stream an Ollama response, speaking each sentence as it arrives.
+    max_sentences: stop after this many sentences (always at a sentence
+    end, so it sounds complete). Small models ignore "keep it short".
     Automatically appends the exchange to session history.
 
     Parameters
@@ -184,6 +237,7 @@ def stream_response(
     """
     speech_queue  = Queue()
     full_response = []
+    spoken        = []          # the sentences actually said (what gets remembered)
     buffer        = ""
 
     worker = threading.Thread(
@@ -196,7 +250,7 @@ def stream_response(
     try:
         messages = _build_messages(system, prompt)
 
-        stream = ollama.chat(
+        stream = _ollama_chat(
             model    = model,
             messages = messages,
             stream   = True,
@@ -204,6 +258,9 @@ def stream_response(
         )
 
         for chunk in stream:
+            if _should_stop_fn and _should_stop_fn():
+                buffer = ""                 # cut off — don't speak the rest
+                break
             token = chunk["message"]["content"]
             if not token:
                 continue
@@ -216,11 +273,18 @@ def stream_response(
 
             sentences, buffer = _split_sentences(buffer)
             for sentence in sentences:
-                if sentence.strip():
+                sentence = _THINK_TAG.sub("", sentence).strip()
+                if sentence:
                     speech_queue.put(sentence)
+                    spoken.append(sentence)
+            if max_sentences and len(spoken) >= max_sentences:
+                buffer = ""                 # enough said — stop generating
+                break
 
-        if buffer.strip():
-            speech_queue.put(buffer.strip())
+        buffer = _THINK_TAG.sub("", buffer).strip()
+        if buffer:
+            speech_queue.put(buffer)
+            spoken.append(buffer)
 
     except Exception as e:
         error_msg = f"I encountered a streaming error, sir: {e}"
@@ -233,7 +297,7 @@ def stream_response(
         speech_queue.put(None)
         worker.join()
 
-    response_text = "".join(full_response)
+    response_text = " ".join(spoken).strip()
 
     # Save exchange to history so the next call has context
     if response_text.strip():
@@ -249,23 +313,30 @@ def stream_function_call(
     user_input:  str,
     tool_schema: str,
     model:       str = "qwen2.5:7b",
+    context:     str = "",
 ) -> str:
     """
     Non-streaming Ollama call for command routing.
-    Does NOT use or update history — the router only needs to
-    classify the current command, not understand conversation context.
-    Returns the raw JSON string.
+    Doesn't use the chat history, but can be given a short `context`
+    (the last exchange or two) so follow-ups like "what about tomorrow"
+    or "make it 15" are routed correctly.
+    Returns the raw JSON text (one or more JSON objects).
     """
+    recent = (
+        f"\n\nRecent conversation (for context only):\n{context}"
+        if context else ""
+    )
     try:
-        response = ollama.chat(
+        response = _ollama_chat(
             model    = model,
             messages = [
                 {
                     "role":    "user",
                     "content": (
                         tool_schema
-                        + f'\n\nUser said: "{user_input}"\n\n'
-                        + "Respond with only the JSON object."
+                        + recent
+                        + f'\n\nUser says now: "{user_input}"\n\n'
+                        + "Respond with only JSON."
                     ),
                 }
             ],

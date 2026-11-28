@@ -56,6 +56,8 @@ app_data.json
 *.ogg
 *.flac
 *.m4a
+voice_test.py
+
 
 # Screenshots directory
 screenshots/

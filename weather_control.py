@@ -6,6 +6,7 @@ pip install requests
 ────────────────────────────────────────────────────────
 """
 
+import datetime
 import requests
 
 # ── WMO weather code → human description ─────────────────
@@ -37,25 +38,59 @@ _WMO_CODES = {
 }
 
 
-def _geocode(city: str) -> tuple[float, float, str]:
+# Countries treated as "home" — a place here wins over a bigger namesake
+# abroad, as long as it isn't tiny by comparison (so "Washington" is
+# still Washington DC, but "Newport" is the Welsh one).
+HOME_COUNTRIES = ("GB", "IM", "JE", "GG")
+HOME_MIN_SHARE = 0.2      # home place needs >= 20% of the top result's population
+
+
+def find_place(city: str) -> dict:
     """
-    Resolve a city name to (latitude, longitude, display_name).
+    Look up a place. Returns {lat, lon, name, display, country_code, timezone}.
+    `display` adds the country when it isn't the UK, so a wrong guess is
+    obvious when Orion says it ("Man, Ivory Coast").
     Raises WeatherError if not found.
     """
     try:
         r = requests.get(
             "https://geocoding-api.open-meteo.com/v1/search",
-            params={"name": city, "count": 1, "language": "en", "format": "json"},
+            params={"name": city, "count": 10, "language": "en", "format": "json"},
             timeout=5,
         )
         r.raise_for_status()
         results = r.json().get("results")
-        if not results:
-            raise WeatherError(f"Could not find a location called '{city}'.")
-        top = results[0]
-        return top["latitude"], top["longitude"], top.get("name", city)
     except requests.RequestException as e:
         raise WeatherError(f"Geocoding request failed: {e}") from e
+    if not results:
+        raise WeatherError(f"Could not find a location called '{city}'.")
+
+    top  = results[0]
+    pick = top
+    if top.get("country_code") not in HOME_COUNTRIES:
+        top_pop = top.get("population") or 0
+        for place in results[1:5]:
+            if place.get("country_code") in HOME_COUNTRIES:
+                if not top_pop or (place.get("population") or 0) >= top_pop * HOME_MIN_SHARE:
+                    pick = place
+                break
+
+    name = pick.get("name", city)
+    home = pick.get("country_code") in HOME_COUNTRIES
+    return {
+        "lat":          pick["latitude"],
+        "lon":          pick["longitude"],
+        "name":         name,
+        "display":      name if home or not pick.get("country") else f"{name}, {pick['country']}",
+        "country_code": pick.get("country_code", ""),
+        "timezone":     pick.get("timezone", "Europe/London"),
+    }
+
+
+def _geocode(city: str) -> tuple[float, float, str]:
+    """(latitude, longitude, display_name) — kept for the existing callers."""
+    p = find_place(city)
+    return p["lat"], p["lon"], p["display"]
 
 
 def get_weather(city: str = "Birmingham") -> dict:
@@ -138,6 +173,8 @@ def get_forecast(city: str = "Birmingham", days: int = 3) -> list[dict]:
                 "max_temp": round(daily["temperature_2m_max"][i]),
                 "min_temp": round(daily["temperature_2m_min"][i]),
                 "condition": _WMO_CODES.get(code, "unknown conditions"),
+                "wmo_code": code,
+                "day":      _day_label(daily["time"][i], i),
             })
         return forecast
 
@@ -156,18 +193,56 @@ def format_weather_speech(data: dict) -> str:
     )
 
 
+def _day_label(iso_date: str, index: int) -> str:
+    """'today', 'tomorrow', then weekday names."""
+    if index == 0:
+        return "today"
+    if index == 1:
+        return "tomorrow"
+    try:
+        return datetime.date.fromisoformat(iso_date).strftime("%A")
+    except Exception:
+        return iso_date
+
+
+_WET_WORDS = ("rain", "drizzle", "shower", "thunder", "snow", "sleet", "hail")
+
+def _join_days(days: list[str]) -> str:
+    """['today', 'Tuesday'] -> 'today and on Tuesday'"""
+    parts = [d if d in ("today", "tomorrow") else f"on {d}" for d in days]
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
 def format_forecast_speech(forecast: list[dict]) -> str:
-    """Turn a forecast list into a spoken summary."""
+    """
+    A short spoken summary — the full details go in the forecast widget.
+    e.g. "Next 3 days in Manchester: highs of 11 to 13 degrees.
+          Rain today and tomorrow, dry on Tuesday."
+    """
     if not forecast:
         return "No forecast data available, sir."
-    lines = [f"Here is the {len(forecast)}-day forecast for {forecast[0]['city']}."]
-    for day in forecast:
-        lines.append(
-            f"{day['date']}: {day['condition']}, "
-            f"high of {day['max_temp']} and low of {day['min_temp']} degrees."
-        )
-    return " ".join(lines)
 
+    city  = forecast[0]["city"]
+    highs = [d["max_temp"] for d in forecast]
+    temps = (f"highs around {highs[0]} degrees" if min(highs) == max(highs)
+            else f"highs of {min(highs)} to {max(highs)} degrees")
+
+    wet = [d for d in forecast if any(w in d["condition"].lower() for w in _WET_WORDS)]
+    dry = [d for d in forecast if d not in wet]
+    word = ("storms" if any("thunder" in d["condition"].lower() for d in wet)
+            else "snow" if any("snow" in d["condition"].lower() for d in wet)
+            else "rain")
+
+    if not wet:
+        outlook = "Dry throughout."
+    elif not dry:
+        outlook = f"Expect {word} every day." if len(forecast) > 1 else f"Expect {word}."
+    else:
+        outlook = (f"{word.capitalize()} {_join_days([d['day'] for d in wet])}, "
+                    f"dry {_join_days([d['day'] for d in dry])}.")
+
+    span = "today" if len(forecast) == 1 else f"the next {len(forecast)} days"
+    return f"For {span} in {city}: {temps}. {outlook}"
 
 
 class WeatherError(Exception):

@@ -16,7 +16,7 @@ pywebview
 pyautogui
 psutil
 screen-brightness-control
-pycaw
+pycaw>=20240210   # newer API (EndpointVolume) — volume_control.py also supports older
 
 # App control
 AppOpener
@@ -46,3 +46,9 @@ winrt-Windows.Foundation
 winrt-Windows.Foundation.Collections
 winrt-Windows.Storage
 winrt-Windows.Storage.Streams
+
+# Stop key (cut Orion off mid-sentence)
+keyboard
+
+# Time zones
+tzdata
