@@ -52,3 +52,10 @@ keyboard
 
 # Time zones
 tzdata
+
+# Offline backup voice (used when Edge TTS fails)
+piper-tts
+
+# Offline ear (used when Google speech recognition fails)
+sherpa-onnx
+numpy

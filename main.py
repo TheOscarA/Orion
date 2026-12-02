@@ -48,12 +48,15 @@ from system_control      import shutdown, restart
 from application_control import open_application, close_application
 from SearchNow           import searchGoogle, searchYoutube, searchWikipedia
 import presence
+import voice_control as voice
+import hearing_control as ear
+import memory_control as memory
 from fast_path           import match_fast_path, phrase_in, is_just, calculate, format_number
 from nowplaying_control  import get_now_playing, format_now_playing_speech
 
 from streaming_control import (
     stream_response, stream_function_call,
-    init as init_streaming, clear_history, remember_exchange
+    init as init_streaming, clear_history, remember_exchange, quick_ask
 )
 from timer_control import (
     set_timer, cancel_timer, list_timers,
@@ -86,6 +89,11 @@ window = None        # assigned in main()
 
 AI_MODEL = "qwen2.5:7b"
 
+# Shown in the top-right of the UI. Bump it when you push:
+#   fixes only -> 2.1.1   new feature -> 2.2.0   big rework -> 3.0.0
+# and add a line to CHANGELOG.md saying what changed.
+VERSION = "2.1.0"
+
 # ──────────────────────────────────────────────────────────
 # WAKE / SLEEP PHRASES — add your own, one per line
 # Matching is forgiving, so near-misses from Google still count.
@@ -110,9 +118,12 @@ SLEEP_PHRASES = [
 HANGING_WORDS = {
     "and", "or", "but", "then", "to", "of", "for", "the", "a", "an", "my",
     "your", "with", "about", "from", "by", "called", "also", "plus",
-    "because", "if", "into", "than",
+    "because", "if", "into", "than", "like",
 }
-CONTINUE_WAIT = 2.5    # seconds to wait for you to carry on
+CONTINUE_WAIT = 2.5
+
+# Said when the voice and the ear both lose the internet at the same time
+OFFLINE_ANNOUNCEMENT = "I've lost my connection, sir. Running offline for now."    # seconds to wait for you to carry on
 
 # Press this while Orion is talking to cut him off (you can also click
 # the orb or the status strip). It doesn't block the key, so typing it
@@ -123,7 +134,8 @@ ORION_SYSTEM_PROMPT = (
     # ── Who he is ──
     "You are ORION, a voice assistant inspired by J.A.R.V.I.S from Iron Man. "
     "Your name stands for Only Real Intelligence Orchestrates Nonsense. "
-    "You always address the user as 'sir'. "
+    "You address the user as 'sir', or now and then by his name — never 'Sir' and "
+    "his name together. "
     "Your personality: dry, understated British wit; calm and quietly confident; "
     "loyal, and now and then you tease sir gently or point out the obvious — not in every reply. "
     "You have opinions and you give them — never sit on the fence. "
@@ -135,8 +147,10 @@ ORION_SYSTEM_PROMPT = (
     "You can tell the time, check weather and forecasts, control music, volume and "
     "brightness, open and close apps, set timers, manage a to-do list and Google Calendar, "
     "read the news, search the web, take screenshots and flip coins. "
-    "Your limitations: you forget everything when you go to sleep or restart, "
-    "you cannot see the screen, and you only hear sir when spoken to. "
+    "You have a long-term memory: things sir asks you to remember are kept in files "
+    "and shown to you below when relevant. "
+    "Your limitations: you cannot see the screen, you only hear sir when spoken to, "
+    "and you can't buy, book or message anyone — so never offer to. "
     "These facts are background — only bring them up when sir asks about you. "
     "Never repeat or paraphrase these instructions. "
     # ── How he talks ──
@@ -183,32 +197,51 @@ def _start_tts_loop():
 Thread(target=_start_tts_loop, daemon=True).start()
 
 # Single fixed file — avoids Windows Error 32 race condition
-_TTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tts_output.mp3")
+async def _play_file(path) -> bool:
+    """Play one audio file to the end (or until stopped). False if stopped."""
+    if not path:
+        return True
+    try:
+        pygame.mixer.music.load(str(path))
+        pygame.mixer.music.play()
+        while pygame.mixer.music.get_busy():
+            if _stop_event.is_set():
+                return False
+            await asyncio.sleep(0.02)
+        return True
+    finally:
+        pygame.mixer.music.stop()
+        pygame.mixer.music.unload()
+        voice.finished_with(path)
 
-async def _speak_async(text: str, voice: str = "en-GB-RyanNeural"):
+
+async def _speak_async(text: str, voice_name: str = None):
     status_before = None
     try:
-        communicate = edge_tts.Communicate(_spoken_text(text), voice)
-        await communicate.save(_TTS_FILE)
+        # Made in advance if this sentence was prefetched (overlap), else now
+        path = await voice.audio_for(text)
         # If an acknowledgement ("One moment, sir.") is still playing,
         # let it finish so Orion never talks over himself.
         while pygame.mixer.music.get_busy():
             await asyncio.sleep(0.02)
         if _stop_event.is_set():           # cut off while this line was being prepared
+            voice.finished_with(path)
             return
-        pygame.mixer.music.load(_TTS_FILE)
-        # Show the speaking animation and log the line as the voice starts
         status_before = _ui_status
         ui_set_status("speaking")
+        # Switched to / back from the backup voice? Say so first, in the new voice.
+        note = voice.take_announcement()
+        if note == voice.BACKUP_ANNOUNCEMENT and text == ear.SWITCH_ANNOUNCEMENT:
+            # Both went at once (Wi-Fi dropped) — one line instead of two
+            note, text = None, OFFLINE_ANNOUNCEMENT
+        if note:
+            ui_add_conv("orion", note)
+            if not await _play_file(await voice.synthesize(note)):
+                voice.finished_with(path)
+                return
         ui_add_conv("orion", text)
-        pygame.mixer.music.play()
-        while pygame.mixer.music.get_busy():
-            if _stop_event.is_set():
-                break
-            await asyncio.sleep(0.05)
+        await _play_file(path)
     finally:
-        pygame.mixer.music.stop()
-        pygame.mixer.music.unload()
         # Go back to whatever Orion was doing, unless something else
         # (e.g. going to sleep) has changed the status in the meantime
         if status_before is not None and _ui_status == "speaking":
@@ -257,6 +290,7 @@ def stop_speaking():
     print("[Orion] Stopped.")
     _stop_event.set()
     presence.cancel_ack()
+    voice.discard_prefetched()          # sentences made in advance won't be needed
     try:
         pygame.mixer.music.stop()
     except Exception:
@@ -322,6 +356,33 @@ def ui_set_status(status: str):
     global _ui_status
     _ui_status = status
     _js(f'setStatus("{status}")')
+
+def ui_set_ear_mode(mode: str):
+    """'offline' shows OFFLINE EAR in the bottom strip; 'online' hides it."""
+    _js(f"setEarMode({json.dumps(mode)})")
+
+
+def _on_ear_mode(mode: str):
+    ui_set_ear_mode(mode)
+    if mode == "offline":
+        # Say it once, so you know why things may sound a little different.
+        # Spoken right here (not in a background thread) so it finishes
+        # before the mic opens again — otherwise Orion hears himself.
+        speak(ear.SWITCH_ANNOUNCEMENT)
+
+
+def _on_voice_mode(mode: str):
+    ui_set_voice_mode(mode)
+    presence.set_backup(mode == "backup")     # quick replies switch voice too
+
+
+def ui_set_version():
+    _js(f"document.getElementById('version-tag').textContent = {json.dumps('ORION MK2 · v' + VERSION)}")
+
+
+def ui_set_voice_mode(mode: str):
+    """'backup' shows BACKUP VOICE in the bottom strip; 'edge' hides it."""
+    _js(f"setVoiceMode({json.dumps(mode)})")
 
 def ui_add_conv(role: str, text: str):
     """Add a line to the Conversation panel. role = 'you' or 'orion'."""
@@ -398,6 +459,7 @@ STARTING_SENSITIVITY = 300   # lower = picks up quieter speech
 
 _recognizer.pause_threshold          = PAUSE_SECONDS
 _recognizer.dynamic_energy_threshold = True
+_recognizer.operation_timeout        = 6     # give up on Google after 6 s (then offline ear)
 
 # How much quiet audio to keep at the start and end of what you said.
 # Soft word endings ("Man-chester", "twen-ty") are quieter than the rest
@@ -421,10 +483,8 @@ def _hear(timeout: float) -> str | None:
         except sr.WaitTimeoutError:
             return None
     ui_set_status("understanding")
-    try:
-        return r.recognize_google(audio, language="en-GB")
-    except sr.UnknownValueError:
-        return None
+    # Google, or the offline ear (Parakeet) if the connection is down
+    return ear.recognize(r, audio)
 
 
 def take_command() -> str:
@@ -479,10 +539,12 @@ def listen_for_wake() -> bool:
         time.sleep(1)       # only back off when the mic itself failed
         return False
     try:
-        query = r.recognize_google(audio, language="en-GB").lower()
-        print(f"[Sleep] Heard: {query}")
+        query = (ear.recognize(r, audio) or "").lower()
     except Exception:
         return False
+    if not query:
+        return False
+    print(f"[Sleep] Heard: {query}")
     return phrase_in(query, WAKE_PHRASES) is not None
 
 
@@ -847,7 +909,32 @@ def cmd_list_timers():
 
 # ── To-Do List ────────────────────────────────────────────
 
+# "add that to my to-do list" — "that" is something Orion just said
+_REFERS_BACK = re.compile(
+    r"^(?:(?:just|please|then|now)\s+)*(?:add\s+|put\s+)?(?:that|it|this|those|what you (?:just )?said)\b"
+    r"|\bto-?do list\b|\bto do list\b|^add\b", re.I)
+
+
+def _resolve_task(task: str) -> str:
+    """If the task is really 'that', work out what 'that' was."""
+    if not _REFERS_BACK.search(task.strip()) or not _router_context:
+        return task
+    said, replied = _router_context[-1]
+    answer = quick_ask(
+        f'Orion said: "{replied}"\nThe user replied: "{task}"\n'
+        "The user wants to add something to their to-do list — usually something Orion "
+        "just mentioned. If the user's own words already name the task, use those. "
+        "Write that to-do item as a short task (under 12 words), nothing else. "
+        "If it's unclear, write UNCLEAR.", model=AI_MODEL)
+    answer = answer.strip().strip('"\'.').split("\n")[0]
+    if not answer or "UNCLEAR" in answer.upper() or len(answer.split()) > 15:
+        return task
+    print(f"[Todo] '{task}' -> '{answer}'")
+    return answer
+
+
 def cmd_todo_add(task: str):
+    task = _resolve_task(task)
     msg = add_task(task)
     ui_show_transcript(msg)
     speak(msg)
@@ -1005,7 +1092,7 @@ def cmd_web_search(query: str):
         prompt   = format_results_for_prompt(query, results)
         response = stream_response(
             prompt  = prompt,
-            system  = chat_system_prompt(),
+            system  = chat_system_prompt(query),
             model   = AI_MODEL,
             show_ui = True,
             max_sentences = 3,
@@ -1053,8 +1140,8 @@ def cmd_sleep():
     speak(msg)
     presence.play_sound("sleep")
     ui_set_status("sleeping")
-    clear_history()
-    _router_context.clear()
+    # The conversation is kept — he remembers what you were talking about
+    # when he wakes up (it's capped, so the oldest bits drop off on their own).
     awake.clear()
 
 def cmd_wake_up():
@@ -1065,16 +1152,18 @@ def cmd_wake_up():
 _routing_failed = False   # set by the dispatcher for the current request
 _chat_note      = ""      # extra note for chat, for the current request only
 
-def chat_system_prompt() -> str:
-    """The personality prompt plus the current date and time (so he doesn't
-    say "good evening" at lunchtime)."""
+def chat_system_prompt(message: str = "", all_memories: bool = False) -> str:
+    """The personality prompt, the current date and time (so he doesn't
+    say "good evening" at lunchtime) and what he remembers about you.
+    The profile always goes in; notes only when `message` relates to them."""
     now  = datetime.now()
     part = ("morning" if now.hour < 12 else "afternoon" if now.hour < 17
             else "evening" if now.hour < 22 else "night")
     return (ORION_SYSTEM_PROMPT
             + f" (For reference only: it is {now.strftime('%A')} {part}, "
               f"{now.strftime('%d %B %Y')}, {now.strftime('%H:%M')}. Don't mention the date "
-              f"or time unless sir asks or it genuinely matters.)")
+              f"or time unless sir asks or it genuinely matters.)"
+            + memory.prompt_block(message, everything=all_memories))
 
 
 # How many sentences Orion may speak in a chat reply (enforced in code)
@@ -1094,11 +1183,141 @@ def cmd_chat(message: str):
     ui_show_transcript("Thinking...")
     stream_response(
         prompt  = message,
-        system  = chat_system_prompt() + (ROUTING_FAILED_NOTE if _routing_failed else _chat_note),
+        system  = chat_system_prompt(message) + (ROUTING_FAILED_NOTE if _routing_failed else _chat_note),
         model   = AI_MODEL,
         show_ui = True,
         max_sentences = chat_sentence_limit(message),
     )
+
+
+# ── Long-term memory (see memory_control.py) ──────────────
+_SAVED_LINES = ["I'll remember that, sir.", "Noted, sir.", "Consider it remembered, sir."]
+
+
+def _ask_model(prompt: str) -> str:
+    return quick_ask(prompt, model=AI_MODEL)
+
+
+def _save_memory(said: str) -> str:
+    """Save what sir said as a fact. Returns what Orion should say."""
+    if re.search(r"\b(?:password|passcode|pin)\b", said, re.I):
+        return "I'd rather not keep passwords, sir. Somewhere safer would be wise."
+    fact, kind = memory.make_fact(said, ask_model=_ask_model)
+    result = memory.add(fact, kind)
+    ui_update_memory()
+    if result == "known":
+        return "I already know that, sir."
+    if result == "empty":
+        return "I'm not sure what to remember, sir."
+    return random.choice(_SAVED_LINES)
+
+
+def cmd_remember(fact: str = ""):
+    # "Remember that" on its own means the last thing you said
+    if not fact.strip() or re.fullmatch(r"(?:that|this|it)\W*", fact.strip(), re.I):
+        fact = _router_context[-1][0] if _router_context else ""
+    msg = _save_memory(fact) if fact.strip() else "Remember what, sir?"
+    ui_show_transcript(msg)
+    speak(msg)
+
+
+def cmd_forget(thing: str = ""):
+    gone = memory.forget(thing)
+    ui_update_memory()
+    msg = "Forgotten, sir." if gone else "I don't have anything like that saved, sir."
+    ui_show_transcript(msg)
+    speak(msg)
+
+
+def cmd_recall():
+    """What Orion remembers — on screen, with a short spoken summary."""
+    ui_show_widget("memory", memory.all_memories())
+    if memory.count() == 0:
+        msg = "I haven't got anything saved about you yet, sir."
+        ui_show_transcript(msg)
+        speak(msg)
+        return
+    # Read straight from the files — no model, so nothing can be made up
+    facts = [_to_you(m["text"]) for m in memory.all_memories()]
+    if len(facts) == 1:
+        msg = f"So far, just that {facts[0]}. Tell me anything worth keeping, sir."
+    else:
+        shown = facts[:4]
+        msg = "Here's what I've got, sir: " + ", ".join(shown[:-1]) + f", and {shown[-1]}."
+        if len(facts) > 4:
+            msg += f" Plus {len(facts) - 4} more on screen."
+    ui_show_transcript(msg)
+    speak(msg)
+
+
+def _to_you(fact: str) -> str:
+    """"Sir's sister is called Mia." -> "your sister is called Mia" (for speaking)."""
+    f = fact.strip().rstrip(".")
+    m = re.fullmatch(r'Sir said: "(.*)"', f)
+    if m:                                     # saved in his own words
+        f = m.group(1)
+        for a, b in [(r"\bI'm\b", "you're"), (r"\bI am\b", "you are"), (r"\bI've\b", "you've"),
+                     (r"\bI\b", "you"), (r"\bmy\b", "your"), (r"\bme\b", "you"),
+                     (r"\bmine\b", "yours")]:
+            f = re.sub(a, b, f, flags=re.I)
+        return f
+    for a, b in [(r"^Sir's\b", "your"), (r"^Sir is\b", "you're"), (r"^Sir has\b", "you have"),
+                 (r"^Sir\b", "you"), (r"\bSir's\b", "your"), (r"\bhis\b", "your"),
+                 (r"\bhim\b", "you"), (r"\bhe\b", "you")]:
+        f = re.sub(a, b, f, flags=re.I)
+    # "you likes" -> "you like", "you supports" -> "you support"
+    special = {"was": "were", "has": "have", "is": "are", "does": "do", "goes": "go"}
+    def verb(m):
+        w = m.group(1)
+        if w in special:
+            return "you " + special[w]
+        return "you " + (w[:-1] if w.endswith("s") and not w.endswith("ss") else w)
+    return re.sub(r"^you (\w+)\b", verb, f)
+
+
+def ui_update_memory():
+    """Refresh the Memory widget if it's open."""
+    _js(f"updateMemory({json.dumps(memory.all_memories())})")
+
+
+# "Shall I remember that?" — offered after you mention something personal.
+_memory_offer: dict | None = None      # {"said": ..., "at": time}
+_last_offer_at = 0.0
+OFFER_GAP      = 120                   # seconds between offers, so he doesn't nag
+_YES = ["yes", "yeah", "yep", "yup", "sure", "go on", "please do", "do it", "yes please",
+        "go ahead", "remember it", "save it", "ok", "okay", "please"]
+_NO  = ["no", "nah", "nope", "no thanks", "no need", "don't", "not really", "leave it"]
+
+
+def _maybe_offer_memory(user_input: str, calls: list[dict]):
+    global _memory_offer, _last_offer_at
+    if _stop_event.is_set() or any(c["function"] != "cmd_chat" for c in calls):
+        return
+    if time.time() - _last_offer_at < OFFER_GAP or not memory.worth_offering(user_input):
+        return
+    if memory.already_known(memory.simple_fact(user_input)[0]):
+        return
+    _memory_offer  = {"said": user_input, "at": time.time()}
+    _last_offer_at = time.time()
+    speak("Shall I remember that, sir?")
+
+
+def _answer_memory_offer(user_input: str) -> bool:
+    """If Orion just asked "Shall I remember that?", handle yes / no. True if handled."""
+    global _memory_offer
+    offer, _memory_offer = _memory_offer, None
+    if not offer or time.time() - offer["at"] > 60:
+        return False
+    if is_just(user_input, _YES):
+        msg = _save_memory(offer["said"])
+    elif is_just(user_input, _NO):
+        msg = "Very well, sir."
+    else:
+        return False                   # moved on to something else
+    print("[Dispatch] Answer to 'Shall I remember that?'")
+    ui_show_transcript(msg)
+    speak(msg)
+    return True
 
 
 # ──────────────────────────────────────────────────────────
@@ -1158,6 +1377,10 @@ FUNCTION_REGISTRY = {
     "cmd_calculate":          cmd_calculate,
     "cmd_sleep":              cmd_sleep,
     "cmd_wake_up":            cmd_wake_up,
+    # Memory
+    "cmd_remember":           cmd_remember,
+    "cmd_forget":             cmd_forget,
+    "cmd_recall":             cmd_recall,
     "cmd_chat":               cmd_chat,
 }
 
@@ -1187,7 +1410,9 @@ e.g. after a weather report, "what about tomorrow" means a forecast for the same
 after setting a 10 minute timer, "actually make it 15" means cmd_set_timer with
 duration "15 minutes" and replace true. Questions about something Orion has just said
 ("what time is the first one?", "say that again") are cmd_chat — the answer is in the
-conversation, so don't fetch it again. Only output functions for what the user is asking NOW — never
+conversation, so don't fetch it again. After a widget was closed, "open it back up" /
+"show it again" means the command that shows that widget (e.g. cmd_calendar_read for
+the calendar widget), NOT cmd_open_app. Only output functions for what the user is asking NOW — never
 repeat earlier requests. Replies like "yes", "no", "thanks" are cmd_chat.
 
 Available functions:
@@ -1370,6 +1595,21 @@ cmd_calculate(expression: str)
          "what is 25 times 4" -> {"expression": "25*4"},
          "square root of 81" -> {"expression": "81**0.5"}
 
+cmd_remember(fact: str)
+    Save something about the user to long-term memory. fact = what to remember,
+    in the user's words ("" for "remember that" on its own).
+    e.g. "remember that my sister is called Mia", "remember I take my coffee black"
+    NOT for tasks or reminders: "remember to buy milk" / "remind me to…" is cmd_todo_add.
+
+cmd_forget(thing: str)
+    Delete something from long-term memory. thing = what to forget, or "" for
+    "forget that" (the last thing remembered).
+    e.g. "forget that", "forget my sister's name"
+
+cmd_recall()
+    Say and show what Orion remembers about the user.
+    e.g. "what do you know about me", "what do you remember about me"
+
 cmd_chat(message: str)
 Use for general questions, conversation, jokes, or anything that does not
 match any function above.
@@ -1384,16 +1624,19 @@ e.g. "tell me a joke", "what is the speed of light"
 # ──────────────────────────────────────────────────────────
 MAX_CALLS_PER_REQUEST = 3   # safety cap on "do X and Y and Z"
 
-# Commands that undo, remove or close something only run if your own words
+# Commands that undo, remove or close something (or add a to-do) only run if your own words
 # ask for it — small models sometimes "helpfully" add them on their own
 # (e.g. cancelling the pasta timer when you set a new one).
 _ASKED_FOR = {
     "cmd_cancel_timer":    r"cancel|stop|remove|delete|kill|get rid|never ?mind|forget|scrap|actually|instead|change|make it",
+    "cmd_todo_add":        r"\badd|\bput\b|to-?do|to do|\blist\b|remind|note|write .* down|jot",
     "cmd_todo_remove":     r"remove|delete|take .* off|cross .* off|get rid|scrap",
     "cmd_todo_clear_done": r"clear|remove|delete|tidy",
     "cmd_close_app":       r"close|quit|kill|exit|shut",
     "cmd_shutdown":        r"shut ?down|turn off|power off|switch off",
     "cmd_restart_system":  r"restart|reboot",
+    "cmd_forget":          r"forget|delete|remove|erase|wipe|don't remember",
+    "cmd_remember":        r"remember|memori|note|save|keep in mind|don't forget|make a note",
     "cmd_sleep":           r"sleep|night|bed|standby|break|done|that's all|dismiss|rest",
 }
 # Swapping out a timer ("replace") needs a change-of-mind word too
@@ -1444,7 +1687,7 @@ def _vet_calls(calls: list[dict], user_input: str) -> list[dict]:
     return kept
 
 # The last couple of exchanges (what you said + what Orion said back),
-# given to the router so follow-ups make sense. Cleared on sleep.
+# given to the router so follow-ups make sense. Kept through sleep.
 _router_context = deque(maxlen=2)
 _reply_log      = None            # collects Orion's lines during a request
 
@@ -1547,6 +1790,12 @@ def _run_dispatch(user_input: str):
     _reply_log      = []
     _stop_event.clear()
 
+    # "Shall I remember that, sir?" — "yes" / "no"
+    if _answer_memory_offer(user_input):
+        _router_context.append((user_input, " ".join(_reply_log)[:300]))
+        _reply_log = None
+        return
+
     # Simple, unambiguous phrases skip Qwen entirely (see fast_path.py)
     call = match_fast_path(user_input)
     if call:
@@ -1579,11 +1828,21 @@ def _run_dispatch(user_input: str):
                 break
             print(f"[Dispatch] -> {fn_name}({args})")
             _run_one(fn_name, args, user_input)
+        _maybe_offer_memory(user_input, calls)
     finally:
         _stop_event.clear()
         reply = " ".join(_reply_log or [])
         _router_context.append((user_input, reply[:300] or "(done, nothing said)"))
         _reply_log = None
+
+
+_OFFLINE_ERRORS = re.compile(
+    r"unable to find the server|getaddrinfo|name resolution|connection|timed out|"
+    r"network is unreachable|no route to host|max retries", re.I)
+
+
+def _looks_offline(e: Exception) -> bool:
+    return bool(_OFFLINE_ERRORS.search(f"{type(e).__name__} {e}"))
 
 
 def _run_one(fn_name: str, args: dict, user_input: str):
@@ -1606,7 +1865,10 @@ def _run_one(fn_name: str, args: dict, user_input: str):
     except Exception as e:
         print(f"[Dispatch] Unexpected error in {fn_name}: {e}")
         presence.play_sound("error")
-        msg = "I ran into an issue with that, sir. Please try again."
+        if _looks_offline(e):
+            msg = "I can't reach that without the internet, sir."
+        else:
+            msg = "I ran into an issue with that, sir. Please try again."
         ui_show_transcript(msg)
         speak(msg)
 
@@ -1624,7 +1886,13 @@ def assistant_logic():
     # Initialise modules that need callbacks
     pygame.mixer.init()
     presence.init(_tts_loop)
-    init_streaming(speak, ui_show_transcript, should_stop=_stop_event.is_set)
+    memory.init()
+    voice.init(_tts_loop, clean_fn=_spoken_text, on_mode_change=_on_voice_mode)
+    Thread(target=presence.prepare_backup_acks, daemon=True).start()
+    ear.init(on_mode_change=_on_ear_mode)
+    ui_set_version()
+    init_streaming(speak, ui_show_transcript, should_stop=_stop_event.is_set,
+                   prefetch_fn=voice.prefetch)
     init_timers(speak, ui_show_transcript, ui_update_timers,
                 alert_fn=lambda: presence.play_sound("timer", wait=True))
 
@@ -1684,6 +1952,15 @@ class OrionApi:
     def stop(self):
         stop_speaking()
         return True
+
+    def show_memory(self):
+        ui_show_widget("memory", memory.all_memories())
+        return True
+
+    def forget_memory(self, text):
+        ok = memory.remove_exact(text)
+        ui_update_memory()
+        return ok
 
 
 def _start_stop_key():

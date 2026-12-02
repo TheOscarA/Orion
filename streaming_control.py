@@ -107,12 +107,27 @@ def _chain(first, rest):
 _should_stop_fn = None    # returns True when the user has cut Orion off
 
 
-def init(speak_fn, ui_transcript_fn, should_stop=None):
+_prefetch_fn = None    # starts making a sentence's audio early (overlap)
+
+
+def init(speak_fn, ui_transcript_fn, should_stop=None, prefetch_fn=None):
     """Call once from main.py after defining speak and ui_show_transcript."""
-    global _speak_fn, _ui_transcript_fn, _should_stop_fn
+    global _speak_fn, _ui_transcript_fn, _should_stop_fn, _prefetch_fn
     _speak_fn         = speak_fn
     _ui_transcript_fn = ui_transcript_fn
     _should_stop_fn   = should_stop
+    _prefetch_fn      = prefetch_fn
+
+
+def _queue_sentence(q, sentence: str):
+    """Queue a sentence to be spoken, and start making its audio straight away
+    so it's ready by the time the sentence before it has finished."""
+    if _prefetch_fn:
+        try:
+            _prefetch_fn(sentence)
+        except Exception as e:
+            print(f"[Stream] Prefetch error: {e}")
+    q.put(sentence)
 
 
 # ── History management ────────────────────────────────────
@@ -275,7 +290,7 @@ def stream_response(
             for sentence in sentences:
                 sentence = _THINK_TAG.sub("", sentence).strip()
                 if sentence:
-                    speech_queue.put(sentence)
+                    _queue_sentence(speech_queue, sentence)
                     spoken.append(sentence)
             if max_sentences and len(spoken) >= max_sentences:
                 buffer = ""                 # enough said — stop generating
@@ -283,7 +298,7 @@ def stream_response(
 
         buffer = _THINK_TAG.sub("", buffer).strip()
         if buffer:
-            speech_queue.put(buffer)
+            _queue_sentence(speech_queue, buffer)
             spoken.append(buffer)
 
     except Exception as e:
@@ -346,4 +361,16 @@ def stream_function_call(
         return response["message"]["content"].strip()
     except Exception as e:
         print(f"[Stream] Function call error: {e}")
+        return ""
+
+def quick_ask(prompt: str, model: str = "qwen2.5:7b") -> str:
+    """One short, non-streamed answer (no chat history). '' on failure."""
+    try:
+        response = _ollama_chat(
+            model=model, messages=[{"role": "user", "content": prompt}],
+            stream=False, keep_alive=KEEP_ALIVE,
+        )
+        return response["message"]["content"].strip()
+    except Exception as e:
+        print(f"[Stream] quick_ask error: {e}")
         return ""

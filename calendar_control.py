@@ -18,6 +18,8 @@ Setup (one-time):
 import datetime
 import os
 
+import re
+
 import dateparser
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -68,6 +70,10 @@ def _get_service():
 def _parse_dt(date_str: str, time_str: str | None = None) -> datetime.datetime | None:
     """Turn natural-language date/time strings into a datetime object."""
     combined = f"{date_str} {time_str}" if time_str else date_str
+    # "this year" / "of this year" confuses dateparser ("12th of December this
+    # year" -> nothing), and the future is preferred anyway, so drop it.
+    combined = re.sub(r"\b(?:of )?this year\b", "", combined, flags=re.I)
+    combined = re.sub(r"\s+", " ", combined).strip()
     return dateparser.parse(
         combined,
         settings={

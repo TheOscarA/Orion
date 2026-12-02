@@ -100,6 +100,21 @@
   .w-news-item:last-child { border-bottom:none; }
   .w-news-num { font-family:'Orbitron',sans-serif; font-size:8px; color:var(--accent); margin-right:6px; }
 
+  /* MEMORY widget */
+  .widget[data-wtype="memory"] { width:260px; }
+  #wb-memory { max-height:52vh; overflow-y:auto; scrollbar-width:thin; }
+  .w-mem-head { font-family:'Orbitron',sans-serif; font-size:8px; letter-spacing:2px; color:var(--muted);
+                text-transform:uppercase; margin:8px 0 2px; }
+  .w-mem-head:first-child { margin-top:0; }
+  .w-mem-item { display:flex; align-items:flex-start; gap:6px; padding:6px 0;
+                border-bottom:1px solid rgba(0,200,255,0.08); font-size:.8rem; color:var(--text); line-height:1.35; }
+  .w-mem-item:last-child { border-bottom:none; }
+  .w-mem-item span { flex:1; }
+  .w-mem-del { background:none; border:none; cursor:pointer; color:var(--muted); font-size:12px;
+               line-height:1.35; padding:0 2px; transition:color .15s; }
+  .w-mem-del:hover { color:#ff4444; }
+  .w-mem-empty { font-size:.8rem; color:var(--muted); }
+
   /* ══════════════════════════════════════
      WIDGET LAYER
   ══════════════════════════════════════ */
@@ -267,6 +282,13 @@
   }
 
   /* left side — status */
+  #strip-voice { display:none; color:#ff7ac6; text-shadow:0 0 8px rgba(255,122,198,.6);
+                 letter-spacing:inherit; animation:voice-pulse 2.4s ease-in-out infinite; }
+  #strip-voice.active { display:inline; }
+  #strip-ear { display:none; color:#ffb347; text-shadow:0 0 8px rgba(255,179,71,.6);
+               letter-spacing:inherit; animation:voice-pulse 2.4s ease-in-out infinite; }
+  #strip-ear.active { display:inline; }
+  @keyframes voice-pulse { 50% { opacity:.55; } }
   #strip-status {
     pointer-events: auto;            /* the strip lets clicks through; the label itself is clickable (stop) */
     display: flex; align-items: center; gap: 7px;
@@ -309,6 +331,8 @@
   <div id="strip-status" onclick="stopOrion()" title="Click to stop Orion talking">
     <div id="strip-dot"></div>
     <span id="strip-label">ORION · ONLINE</span>
+    <span id="strip-ear" title="Google speech recognition is unavailable — Orion is using his offline ear">· OFFLINE EAR</span>
+    <span id="strip-voice" title="Edge TTS is unavailable — Orion is using his offline backup voice">· BACKUP VOICE</span>
   </div>
 </div>
 
@@ -332,7 +356,7 @@
   </div>
   <div id="status-block">
     <div id="status-badge"><div id="status-dot"></div><span id="status-label">ONLINE</span></div>
-    <div id="version-tag">ORION MK2 · v2.0.0</div>
+    <div id="version-tag">ORION MK2</div>
   </div>
 </header>
 
@@ -465,6 +489,18 @@ function stopOrion(){
 }
 
 // ─── STATUS ───────────────────────────────────────────────
+// Shown in the bottom strip while Orion uses his offline ear (Parakeet)
+function setEarMode(mode){
+  const b=document.getElementById('strip-ear');
+  if(b) b.classList.toggle('active', mode==='offline');
+}
+
+// Shown in the bottom strip while Orion uses his offline backup voice
+function setVoiceMode(mode){
+  const b=document.getElementById('strip-voice');
+  if(b) b.classList.toggle('active', mode==='backup');
+}
+
 function setStatus(status){
   waveMode=status;
   const dot=document.getElementById('status-dot'),label=document.getElementById('status-label'),
@@ -592,8 +628,8 @@ function updateCalendarList(events){
 // ═══════════════════════════════════════════════════════════
 //  W I D G E T   S Y S T E M
 // ═══════════════════════════════════════════════════════════
-const SLOTS={timer:'top-left',weather:'top-right',forecast:'top-right',calendar:'mid-left',nowplay:'mid-right',sysdiag:'bottom-left',coin:'bottom-right',news:'mid-left'};
-const TITLES={timer:'Timer',weather:'Weather',forecast:'Forecast',calendar:'Calendar',nowplay:'Now Playing',sysdiag:'Diagnostics',coin:'Coin Flip',news:'News'};
+const SLOTS={memory:'mid-right',timer:'top-left',weather:'top-right',forecast:'top-right',calendar:'mid-left',nowplay:'mid-right',sysdiag:'bottom-left',coin:'bottom-right',news:'mid-left'};
+const TITLES={memory:'Memory',timer:'Timer',weather:'Weather',forecast:'Forecast',calendar:'Calendar',nowplay:'Now Playing',sysdiag:'Diagnostics',coin:'Coin Flip',news:'News'};
 const _widgets={};
 
 // Called by Python to spawn/update a widget
@@ -631,6 +667,7 @@ function _renderBody(type,data){
     case'sysdiag':  _rSysDiag(b,data);break;
     case'coin':     _rCoin(b,data);break;
     case'news':     _rNews(b,data);break;
+    case'memory':   _rMemory(b,data);break;
   }
 }
 
@@ -711,6 +748,27 @@ function updateNowPlaying(data){
 function _rNowPlay(body,data){
   const track=(data&&data.track)||'Now Playing';const artist=(data&&data.artist)||'Spotify';const paused=data&&data.paused;
   body.innerHTML=`<div class="w-np-track">${escapeHtml(track)}</div><div class="w-np-sub">${escapeHtml(artist)}</div><div class="w-np-bars${paused?' w-np-paused':''}"><div class="w-np-bar"></div><div class="w-np-bar"></div><div class="w-np-bar"></div><div class="w-np-bar"></div><div class="w-np-bar"></div></div>`;
+}
+
+// ── MEMORY ──
+function updateMemory(items){
+  if(!_widgets['memory'])return;
+  const b=document.getElementById('wb-memory'); if(b)_rMemory(b,items);
+}
+function _rMemory(body,items){
+  items=items||[];
+  if(!items.length){body.innerHTML='<div class="w-mem-empty">Nothing saved yet. Try "remember that…"</div>';return;}
+  const sec=(kind,title)=>{
+    const rows=items.filter(i=>i.kind===kind);
+    if(!rows.length)return'';
+    return `<div class="w-mem-head">${title}</div>`+rows.map(i=>
+      `<div class="w-mem-item"><span>${escapeHtml(i.text)}</span><button class="w-mem-del" title="Forget this" data-text="${escapeHtml(i.text)}">✕</button></div>`).join('');
+  };
+  body.innerHTML=sec('profile','About you')+sec('note','Notes');
+  body.querySelectorAll('.w-mem-del').forEach(btn=>btn.onclick=()=>{
+    btn.closest('.w-mem-item').remove();
+    if(window.pywebview&&pywebview.api&&pywebview.api.forget_memory)pywebview.api.forget_memory(btn.dataset.text);
+  });
 }
 
 // ── SYSDIAG ──

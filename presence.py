@@ -162,9 +162,32 @@ def _load_sounds():
             print(f"[Presence] Sound '{name}' unavailable: {e}")
 
 
-def _ack_path(phrase: str) -> str:
+_backup = False     # True while Orion uses his offline backup voice
+
+
+def _ack_path(phrase: str, backup: bool = False) -> str:
     slug = "".join(c for c in phrase.lower() if c.isalnum() or c == " ").strip().replace(" ", "_")
+    if backup:
+        return os.path.join(SOUNDS_DIR, f"ack_backup_{slug}.wav")
     return os.path.join(SOUNDS_DIR, f"ack_{_voice}_{slug}.mp3")
+
+
+def prepare_backup_acks():
+    """Make the quick replies in the backup voice too (once; ~0.1 s each).
+    Run in the background at startup so they're ready the moment it's needed."""
+    import voice_control
+    for phrase in ACK_PHRASES:
+        path = _ack_path(phrase, backup=True)
+        if not _ack_ready(path) and not voice_control.make_backup_clip(phrase, path):
+            break                       # backup voice unavailable — no point trying the rest
+
+
+def set_backup(enabled: bool):
+    """Switch the quick replies to the backup voice (or back to normal)."""
+    global _backup
+    _backup = enabled
+    if enabled:
+        Thread(target=prepare_backup_acks, daemon=True).start()   # in case they're missing
 
 
 MIN_ACK_BYTES = 2000   # a real clip is ~10 KB+; anything smaller is broken
@@ -261,13 +284,15 @@ def _fire_ack():
 async def _play_ack():
     """Start an ack and return straight away; speak() waits for it to end."""
     global _last_ack
-    ready = [p for p in ACK_PHRASES if _ack_ready(_ack_path(p))]
+    # In backup mode only the backup-voice clips are used — silence is better
+    # than suddenly hearing the normal voice
+    ready = [p for p in ACK_PHRASES if _ack_ready(_ack_path(p, _backup))]
     if not ready or pygame.mixer.music.get_busy():
         return
     choices   = [p for p in ready if p != _last_ack] or ready
     phrase    = random.choice(choices)
     _last_ack = phrase
-    path      = _ack_path(phrase)
+    path      = _ack_path(phrase, _backup)
     try:
         pygame.mixer.music.load(path)
         pygame.mixer.music.play()

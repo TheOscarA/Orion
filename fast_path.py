@@ -94,6 +94,17 @@ FAST_PATHS = [
     (r"(?:list|what are|read)(?: me)? (?:my |the )?timers|how (?:long|much time) is left(?: on (?:my|the) timers?)?",
      "cmd_list_timers", _no_args),
 
+    # ── Memory ────────────────────────────────────────────
+    (r"(?:remember|don't forget|keep in mind|note) (?:that|this|it)",
+     "cmd_remember", lambda m: {"fact": ""}),
+    (r"(?:remember|don't forget|keep in mind|make a note) that (?P<f>.+)",
+     "cmd_remember", lambda m: {"fact": m.group("f")}),
+    (r"forget (?:that|it|this|what i (?:just )?said|the last (?:one|thing))",
+     "cmd_forget", lambda m: {"thing": ""}),
+    (r"what do you (?:know|remember) about me|what (?:have you|do you have) (?:remembered|saved)(?: about me)?"
+     r"|(?:show|open) (?:me )?(?:your |my )?memor(?:y|ies)",
+     "cmd_recall", _no_args),
+
     # ── Misc ──────────────────────────────────────────────
     (r"flip a coin|(?:do a )?coin (?:flip|toss)|heads or tails",
      "cmd_flip_coin", _no_args),
@@ -104,11 +115,11 @@ _NUM = r"(-?\d+(?:\.\d+)?)"
 _OPS = {"plus": "+", "add": "+", "minus": "-", "take away": "-", "times": "*",
         "multiplied by": "*", "x": "*", "divided by": "/", "over": "/", "to the power of": "**"}
 FAST_PATHS += [
-    (rf"(?:what(?:'s| is) )?{_NUM} ?(?:%|percent) of {_NUM}",
+    (rf"(?:what(?:'s| is)? )?{_NUM} ?(?:%|percent) of {_NUM}",
      "cmd_calculate", lambda m: {"expression": f"{m.group(1)}/100*{m.group(2)}"}),
-    (rf"(?:what(?:'s| is) )?{_NUM} ({'|'.join(sorted(map(re.escape, _OPS), key=len, reverse=True))}) {_NUM}",
+    (rf"(?:what(?:'s| is)? )?{_NUM} ({'|'.join(sorted(map(re.escape, _OPS), key=len, reverse=True))}) {_NUM}",
      "cmd_calculate", lambda m: {"expression": f"{m.group(1)}{_OPS[m.group(2)]}{m.group(3)}"}),
-    (rf"(?:what(?:'s| is) )?the square root of {_NUM}",
+    (rf"(?:what(?:'s| is)? )?the square root of {_NUM}",
      "cmd_calculate", lambda m: {"expression": f"{m.group(1)}**0.5"}),
 ]
 
