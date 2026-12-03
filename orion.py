@@ -22,6 +22,9 @@ Orion's toolkit: everything a skill needs, in one import.
 Also here: the AI model, Orion's personality prompt and the version number.
 ────────────────────────────────────────────────────────────
 """
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent / "helpers"))   # the helper files live in helpers/
 
 import asyncio
 import json
@@ -40,7 +43,6 @@ import memory_control as memory
 import streaming_control
 from streaming_control import remember_exchange, quick_ask
 from skill_system import skill, before_request, after_request
-
 # ──────────────────────────────────────────────────────────
 # SETTINGS
 # ──────────────────────────────────────────────────────────

@@ -8,7 +8,7 @@ from datetime import datetime
 from orion import (skill, say, speak_while, play_sound, stream_response, chat_system_prompt,
                    reply_length, show_card, ui_set_status, AI_MODEL)
 from orion import request as current_request
-import gmail_control as gmail
+import helpers.gmail_control as gmail
 
 _CATEGORIES = {"primary", "promotions", "social", "updates", "forums", "all"}
 

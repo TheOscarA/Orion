@@ -2,7 +2,7 @@
 import re
 
 from orion import skill, say, ask_model, remember_exchange, router_context, ui_update_todo
-from todo_control import add_task, read_tasks, complete_task, remove_task, \
+from helpers.todo_control import add_task, read_tasks, complete_task, remove_task, \
     clear_completed, get_tasks_for_ui
 
 _TODO = r"(?:to-?do|to do)"

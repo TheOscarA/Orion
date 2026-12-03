@@ -42,7 +42,7 @@ import edge_tts
 import pygame
 
 
-SOUNDS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sounds")
+SOUNDS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sounds")
 CUSTOM_DIR = os.path.join(SOUNDS_DIR, "custom")
 
 # Bump this whenever a sound recipe below changes, so cached copies
@@ -175,7 +175,7 @@ def _ack_path(phrase: str, backup: bool = False) -> str:
 def prepare_backup_acks():
     """Make the quick replies in the backup voice too (once; ~0.1 s each).
     Run in the background at startup so they're ready the moment it's needed."""
-    import voice_control
+    import helpers.voice_control as voice_control
     for phrase in ACK_PHRASES:
         path = _ack_path(phrase, backup=True)
         if not _ack_ready(path) and not voice_control.make_backup_clip(phrase, path):

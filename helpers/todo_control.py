@@ -16,7 +16,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 # ── Auth — one Google login for calendar, tasks and email (google_auth.py) ──
-from google_auth import get_credentials
+from helpers.google_auth import get_credentials
 
 # Default tasklist ID — "@default" is always the primary list
 TASKLIST_ID = "@default"

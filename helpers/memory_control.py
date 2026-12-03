@@ -35,7 +35,7 @@ from threading import Lock
 # ──────────────────────────────────────────────────────────
 # SETTINGS
 # ──────────────────────────────────────────────────────────
-MEMORY_DIR    = Path(__file__).resolve().parent / "memory"
+MEMORY_DIR    = Path(__file__).resolve().parent.parent / "memory"
 PROFILE_FILE  = MEMORY_DIR / "profile.md"
 NOTES_FILE    = MEMORY_DIR / "notes.md"
 PROFILE_LIMIT = 25      # profile lines — beyond this, new facts go to notes

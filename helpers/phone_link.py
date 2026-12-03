@@ -34,7 +34,7 @@ from threading import Thread
 
 import requests
 
-CONFIG_FILE = Path(__file__).resolve().parent / "telegram.json"
+CONFIG_FILE = Path(__file__).resolve().parent.parent / "telegram.json"
 API = "https://api.telegram.org/bot{token}/{method}"
 
 STALE_AFTER  = 120      # seconds — messages older than this (sent while Orion was off) aren't run

@@ -8,9 +8,9 @@ import psutil
 import pyautogui
 
 from orion import skill, say, speak, show_widget, remember_exchange
-from volume_control import set_volume, get_volume
-from brightness_control import set_brightness, get_brightness
-from system_control import shutdown, restart
+from helpers.volume_control import set_volume, get_volume
+from helpers.brightness_control import set_brightness, get_brightness
+from helpers.system_control import shutdown, restart
 
 ORION_DIR = Path(__file__).resolve().parent.parent
 

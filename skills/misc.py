@@ -3,7 +3,7 @@ import random
 import re
 
 from orion import skill, say, show_widget, remember_exchange
-from fast_path import calculate, format_number
+from helpers.fast_path import calculate, format_number
 
 # ── Maths (exact, no model) ───────────────────────────────
 _NUM = r"(-?\d+(?:\.\d+)?)"

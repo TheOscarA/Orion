@@ -2,7 +2,7 @@
 import re
 
 from orion import skill, say, ui_update_timers
-from timer_control import set_timer, cancel_timer, list_timers, get_all_timers, parse_duration
+from helpers.timer_control import set_timer, cancel_timer, list_timers, get_all_timers, parse_duration
 
 # Swapping out a timer ("replace") needs a change-of-mind word
 _REPLACE_WORDS = r"actually|instead|change|make it|no,|switch|rather"

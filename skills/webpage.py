@@ -1,7 +1,11 @@
 """
 Reading a web page: "summarise this https://…", or a question about it.
 Fetches the page, pulls out the readable text and has the model answer.
-Works best typed (paste the link in chat mode).
+
+No link? "Summarise this page" reads the page open in your browser
+(see browser_grab.py): it fetches the address, and if that fails — a page you
+need to be logged into, or one built with JavaScript — it uses the text copied
+straight off your screen instead.
 """
 import re
 from html import unescape
@@ -74,27 +78,66 @@ def _original_url(url: str) -> str:
     return url if url.startswith("http") else "https://" + url
 
 
+_THIS_PAGE = (r"(?:summari[sz]e|read|explain|skim|tl ?dr)(?: me)?(?: what(?:'s| is) on)? "
+              r"(?:this|the|that|my) (?:page|website|site|article|tab|web ?page|link)"
+              r"|what(?:'s| is) (?:this|the) (?:page|website|site|article|tab)(?: about| saying)?"
+              r"|tl ?dr(?: this)?")
+
+
 @skill(group="web", description="""
-    Read a web page and summarise it or answer a question about it. ONLY when the user
-    gives a link (http… or www…). url = the link exactly; request = what they asked.
-    e.g. "summarise https://example.com/article", "what does this page say about prices www.shop.com"
+    Read a web page and summarise it or answer a question about it.
+    url = the link if the user gives one (http… or www…), or "" for the page open in
+    sir's browser right now ("summarise this page", "what's this article about").
+    request = what they asked.
+    e.g. "summarise https://example.com/article" -> {"url": "https://example.com/article"},
+         "summarise this page" -> {"url": ""},
+         "what does this page say about delivery" -> {"url": "", "request": "what does it say about delivery"}
     """, fast=[
         (rf".*?{_URL}.*", lambda m: {"url": m.group("url"), "request": ""}),
+        (_THIS_PAGE, lambda m: {"url": "", "request": ""}),
     ])
-def cmd_read_webpage(url: str, request: str = ""):
-    url  = _original_url(url)
+def cmd_read_webpage(url: str = "", request: str = ""):
     asks = request or current_request.user_input or "Summarise this page."
-    try:
-        title, text = speak_while("Reading the page, sir.", _fetch, url)
-    except Exception as e:
-        print(f"[Webpage] {url}: {type(e).__name__}: {e}")
-        play_sound("error")
-        say("I couldn't open that page, sir. It may block assistants like me, or need a login.")
-        return
+    seen, tab_title = "", ""        # the page text copied off your screen, if any
+    if not url.strip():
+        try:
+            from helpers.browser_grab import grab_page, GrabError
+            page = grab_page()
+        except GrabError as e:
+            say(str(e))
+            return
+        except Exception as e:
+            print(f"[Webpage] Couldn't grab the browser page: {type(e).__name__}: {e}")
+            play_sound("error")
+            say("I couldn't get at your browser just now, sir.")
+            return
+        print(f"[Webpage] From {page['browser']}: {page['url'] or '(no address)'} · "
+              f"{len(page['text'])} chars on screen")
+        url, seen, tab_title = page["url"], page["text"], page["title"]
+        if not url and len(seen) < 200:
+            say("I can't read anything on that tab, sir. Is it an actual web page?")
+            return
+    else:
+        url = _original_url(url)
+
+    title, text = "", ""
+    if url:
+        try:
+            title, text = speak_while("Reading the page, sir.", _fetch, url)
+        except Exception as e:
+            print(f"[Webpage] {url}: {type(e).__name__}: {e}")
+    if len(text) < 200 and len(seen) >= 200:
+        print("[Webpage] Couldn't fetch it myself — using the text from your screen")
+        text, title = seen, title or tab_title    # logged-in / JavaScript pages: read what you can see
     if len(text) < 200:
-        say("That page doesn't have much readable text, sir. It probably builds itself "
-            "with JavaScript, which I can't run.")
+        play_sound("error")
+        if url and not title:
+            say("I couldn't open that page, sir. It may block assistants like me, or need a login.")
+        else:
+            say("That page doesn't have much readable text, sir. It probably builds itself "
+                "with JavaScript, which I can't run.")
         return
+    url = url or "(the page in sir's browser)"
     cut = len(text) > MAX_CHARS
     print(f"[Webpage] {title or url}: {len(text)} chars{' (trimmed)' if cut else ''}")
     stream_response(

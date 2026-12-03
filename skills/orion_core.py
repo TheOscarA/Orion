@@ -1,6 +1,6 @@
 """Orion himself: sleep, wake, widgets and reloading skills."""
-from orion import skill, say, speak, hide_widget, play_sound, awake, ui_set_status, ui_set_mode
-from GreetMe import greetMe
+from orion import skill, say, speak, hide_widget, clear_widgets, play_sound, awake, ui_set_status, ui_set_mode
+from helpers.GreetMe import greetMe
 import skill_system
 
 
@@ -32,6 +32,18 @@ def cmd_close_widget(widget: str):
     """Dismiss a widget by voice."""
     hide_widget(widget)
     say(f"Closing the {widget} widget, sir.")
+
+
+@skill(group="orion", description="""
+    Close ALL the widgets on screen at once.
+    e.g. "clear the screen", "close everything", "close all the widgets"
+    """, needs_words=r"clear|close|tidy|hide|get rid|dismiss", fast=[
+        r"(?:clear|tidy)(?: up)? (?:the |my )?(?:screen|widgets|desktop)"
+        r"|(?:close|hide|dismiss|get rid of) (?:all|everything|all (?:the |of the |my )?widgets|the widgets)",
+    ])
+def cmd_clear_widgets():
+    clear_widgets()
+    say("All clear, sir.")
 
 
 @skill(group="orion", description="""

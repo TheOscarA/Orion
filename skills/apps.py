@@ -1,6 +1,6 @@
 """Opening and closing apps."""
-from orion import skill, speak, ui_show_transcript
-from application_control import open_application, close_application
+from orion import skill, say, speak, ui_show_transcript
+from helpers.application_control import open_application, close_application
 
 
 @skill(group="apps", description="""
@@ -8,9 +8,11 @@ from application_control import open_application, close_application
     e.g. "open Spotify", "launch Chrome"
     """)
 def cmd_open_app(app_name: str):
-    ui_show_transcript(f"Opening {app_name}")
-    open_application(app_name)
-    speak(f"Opening {app_name}, sir.")
+    opened = open_application(app_name)
+    if opened:
+        say(f"Opening {opened}, sir.")
+    else:
+        say(f"I can't find an app called {app_name}, sir.")
 
 
 @skill(group="apps", description="""

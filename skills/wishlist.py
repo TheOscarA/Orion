@@ -13,7 +13,7 @@ import re
 from datetime import date
 from difflib import SequenceMatcher
 
-import memory_control
+import helpers.memory_control as memory_control
 from orion import skill, after_request, say, speak, show_card, request, stop_event
 
 WISHLIST = memory_control.MEMORY_DIR / "wishlist.md"

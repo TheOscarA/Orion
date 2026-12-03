@@ -1,7 +1,7 @@
 """Opening searches in the browser: Google, YouTube, Wikipedia.
 (Answers from the web are in web_answer.py; reading a page is webpage.py.)"""
 from orion import skill, ui_show_transcript
-from SearchNow import searchGoogle, searchYoutube, searchWikipedia
+from helpers.SearchNow import searchGoogle, searchYoutube, searchWikipedia
 
 
 @skill(group="web", description="""

@@ -3,7 +3,7 @@ import webbrowser
 
 from orion import skill, say, speak, speak_while, play_sound, remember_exchange, \
     ui_show_transcript, ui_update_news
-from Get_News import get_news
+from helpers.Get_News import get_news
 
 
 @skill(group="info", description="""

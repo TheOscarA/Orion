@@ -20,11 +20,11 @@ import re
 import time
 from threading import Lock
 
-import presence
+import helpers.presence as presence
 import skill_system
 from orion import (request, router_context, stop_event, say, play_sound, reply_text,
                    ui_set_status, AI_MODEL, OTHER_PARTS_DONE_NOTE)
-from streaming_control import stream_function_call
+from helpers.streaming_control import stream_function_call
 
 MAX_CALLS_PER_REQUEST = 3   # safety cap on "do X and Y and Z"
 

@@ -6,23 +6,30 @@ so commands are instant and don't steal focus by switching to Spotify.
 They control whatever is playing — Spotify, YouTube in Chrome, etc.
 Spotify is only opened when "play" is said and it isn't running yet.
 """
+import asyncio
 import time
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 
 import psutil
 import pyautogui
 
-import nowplaying_control
+import helpers.nowplaying_control as nowplaying_control
 from orion import skill, say, show_widget, hide_widget, remember_exchange, \
     ui_show_transcript, ui_update_nowplay, widget_closed_at
-from application_control import open_application
-from nowplaying_control import get_now_playing, format_now_playing_speech
+from helpers.application_control import open_application
+from helpers.nowplaying_control import get_now_playing, format_now_playing_speech
+
+
+# Only one question to Windows' media controls at a time — the watcher and a
+# music command asking at the same moment is asking for trouble.
+_winrt_lock = Lock()
 
 
 def _now_playing():
     """Current media session info, or None if unknown / nothing open."""
     try:
-        return get_now_playing()
+        with _winrt_lock:
+            return get_now_playing()
     except Exception as e:      # winrt missing or media session unreadable
         print(f"[Music] Now playing unavailable: {e}")
         return None
@@ -45,6 +52,8 @@ def _spotify_running() -> bool:
 #   • updates in place when the song changes
 #   • hides after NOWPLAY_PAUSED_HIDE seconds paused, or when nothing's playing
 #   • ✕ it (or another widget takes its spot) and it stays away until the next song
+WATCH_NOW_PLAYING   = True   # False = only show the widget after a music command
+NOWPLAY_START_DELAY = 20     # let Orion finish starting up before watching
 NOWPLAY_POLL        = 1.5    # seconds between checks
 NOWPLAY_PAUSED_HIDE = 60     # hide after this long paused
 NOWPLAY_FORCE_SHOW  = 15     # after a music command, show it this long even if paused
@@ -52,9 +61,16 @@ NOWPLAY_FORCE_SHOW  = 15     # after a music command, show it this long even if 
 _force = Event()             # a music command just ran — show it now
 
 
+_loop = None                 # one event loop for the watcher, made once (not one per check)
+
+
 def _now_playing_quiet():
+    global _loop
     try:
-        return get_now_playing()
+        with _winrt_lock:
+            if _loop is None:
+                _loop = asyncio.new_event_loop()
+            return _loop.run_until_complete(nowplaying_control._get_info_async())
     except Exception:
         return None
 
@@ -62,8 +78,15 @@ def _now_playing_quiet():
 def _nowplay_watch(generation: int):
     shown, shown_at, last, dismissed = False, 0.0, None, None
     paused_since, force_until = None, 0.0
+    started = time.time()
     while getattr(nowplaying_control, "_watch_generation", 0) == generation:
         now = time.time()
+        if not WATCH_NOW_PLAYING and not _force.is_set():
+            time.sleep(NOWPLAY_POLL)
+            continue
+        if now - started < NOWPLAY_START_DELAY and not _force.is_set():
+            time.sleep(NOWPLAY_POLL)
+            continue
         if _force.is_set():
             _force.clear()
             dismissed, force_until = None, now + NOWPLAY_FORCE_SHOW

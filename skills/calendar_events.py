@@ -3,10 +3,10 @@ import re
 import time as _time
 from datetime import date as _date, timedelta
 
-from fast_path import is_just
+from helpers.fast_path import is_just
 from orion import (skill, before_request, say, speak, speak_while, play_sound, remember_exchange,
                    show_widget, ui_show_transcript, ui_update_calendar)
-from calendar_control import (get_upcoming_events, create_event, set_reminder,
+from helpers.calendar_control import (get_upcoming_events, create_event, set_reminder,
                               format_events_for_speech, CalendarError, group_recurring,
                               describe_event, parse_day, events_on, day_phrase,
                               format_day_for_speech, _parse_dt)

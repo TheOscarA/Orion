@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
 
-from fast_path import normalise
+from helpers.fast_path import normalise
 
 SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 

@@ -43,21 +43,21 @@ import webview
 
 import orion
 import brain
-import phone_link
-import presence
+import helpers.phone_link as phone_link
+import helpers.presence as presence
 import skill_system
-import voice_control as voice
-import hearing_control as ear
-import memory_control as memory
+import helpers.voice_control as voice
+import helpers.hearing_control as ear
+import helpers.memory_control as memory
 from orion import (awake, speak, stop_speaking, ui_set_status, ui_show_transcript,
                    ui_add_conv, ui_update_sys_stats, ui_update_timers, ui_update_todo,
                    ui_set_ear_mode, ui_set_voice_mode, ui_set_version, show_widget,
                    ui_update_memory, stop_event, tts_loop, spoken_text)
-from fast_path import phrase_in, is_just
-from GreetMe import greetMe
-from streaming_control import init as init_streaming
-from timer_control import init as init_timers
-from todo_control import get_tasks_for_ui, add_task, remove_task, complete_task
+from helpers.fast_path import phrase_in, is_just
+from helpers.GreetMe import greetMe
+from helpers.streaming_control import init as init_streaming
+from helpers.timer_control import init as init_timers
+from helpers.todo_control import get_tasks_for_ui, add_task, remove_task, complete_task
 
 
 # ──────────────────────────────────────────────────────────

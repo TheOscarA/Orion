@@ -2,7 +2,7 @@
 from datetime import datetime
 
 from orion import skill, say, play_sound, remember_exchange
-from weather_control import find_place
+from helpers.weather_control import find_place
 
 
 @skill(group="time", description="""

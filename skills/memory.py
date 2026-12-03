@@ -8,8 +8,8 @@ import random
 import re
 import time
 
-import memory_control as memory
-from fast_path import is_just
+import helpers.memory_control as memory
+from helpers.fast_path import is_just
 from orion import (skill, before_request, after_request, say, speak, ask_model,
                    show_widget, router_context, stop_event, ui_update_memory)
 

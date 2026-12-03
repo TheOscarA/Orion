@@ -19,7 +19,7 @@ from html import unescape
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
-from google_auth import get_credentials
+from helpers.google_auth import get_credentials
 
 
 class EmailError(Exception):

@@ -1,7 +1,7 @@
 """Weather and forecasts."""
 from orion import (skill, say, speak, speak_while, play_sound, remember_exchange,
                    show_widget, ui_set_status, ui_show_transcript, ui_update_weather)
-from weather_control import (get_weather, get_forecast, format_weather_speech,
+from helpers.weather_control import (get_weather, get_forecast, format_weather_speech,
                              format_forecast_speech, WeatherError)
 
 
