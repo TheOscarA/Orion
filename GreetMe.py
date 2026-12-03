@@ -29,10 +29,11 @@ def _make_local_speak():
     return _local_speak
 
 
-def greetMe(speak_fn=None):
+def greetMe(speak_fn=None, check_email=False):
     """Greet based on the current time.
 
     If speak_fn is provided, use it for TTS; otherwise create a temporary engine.
+    check_email=True also summarises unread emails (used at startup).
     """
     if speak_fn is None:
         speak = _make_local_speak()
@@ -53,4 +54,17 @@ def greetMe(speak_fn=None):
     hour = current_time.hour
     minute = current_time.minute
     speak(f"The time is currently {hour}:{minute:02d}")
+    if check_email:
+        _check_email()
     speak("Orion at your service. How can I help you?")
+
+
+def _check_email():
+    """Run the email skill ("summarise my emails") as part of the greeting."""
+    try:
+        import skill_system
+        s = skill_system.get("cmd_email_summary")
+        if s:
+            s.fn()
+    except Exception as e:
+        print(f"[Greet] Couldn't check email: {type(e).__name__}: {e}")

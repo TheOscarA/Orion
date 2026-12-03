@@ -64,3 +64,7 @@ screenshots/
 
 # Orion's long-term memory (personal)
 memory/
+# Where widgets were dragged, chat/workspace (per computer)
+ui_settings.json
+# Telegram bot token + your chat ID (secret)
+telegram.json

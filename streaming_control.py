@@ -232,6 +232,7 @@ def stream_response(
     model:   str  = "qwen2.5:7b",
     show_ui: bool = True,
     max_sentences: int | None = None,
+    remember_as: str | None = None,
 ) -> str:
     """
     Stream an Ollama response, speaking each sentence as it arrives.
@@ -245,6 +246,8 @@ def stream_response(
     system   : the system prompt / persona
     model    : Ollama model name
     show_ui  : whether to update the transcript panel live
+    remember_as : what to store in history as the user's message instead of
+                  `prompt` (e.g. the question, not the pages of search results)
 
     Returns
     -------
@@ -252,8 +255,10 @@ def stream_response(
     """
     speech_queue  = Queue()
     full_response = []
-    spoken        = []          # the sentences actually said (what gets remembered)
+    spoken        = []          # the sentences actually said
     buffer        = ""
+    kept_len      = 0           # how much of the text is complete sentences (line breaks kept)
+    finished      = False       # the model finished on its own (not cut off)
 
     worker = threading.Thread(
         target=_speak_worker,
@@ -287,6 +292,7 @@ def stream_response(
                 _ui_transcript_fn("".join(full_response))
 
             sentences, buffer = _split_sentences(buffer)
+            kept_len = len("".join(full_response)) - len(buffer)
             for sentence in sentences:
                 sentence = _THINK_TAG.sub("", sentence).strip()
                 if sentence:
@@ -296,6 +302,8 @@ def stream_response(
                 buffer = ""                 # enough said — stop generating
                 break
 
+        else:
+            finished = True
         buffer = _THINK_TAG.sub("", buffer).strip()
         if buffer:
             _queue_sentence(speech_queue, buffer)
@@ -312,11 +320,16 @@ def stream_response(
         speech_queue.put(None)
         worker.join()
 
-    response_text = " ".join(spoken).strip()
+    # The reply as written — line breaks and lists intact — up to the last
+    # complete sentence (or all of it if the model finished by itself)
+    full = "".join(full_response)
+    response_text = _THINK_TAG.sub("", full if finished else full[:kept_len]).strip()
+    if spoken and not response_text:
+        response_text = " ".join(spoken).strip()
 
     # Save exchange to history so the next call has context
     if response_text.strip():
-        _append_history("user",      prompt)
+        _append_history("user",      remember_as or prompt)
         _append_history("assistant", response_text)
 
     return response_text

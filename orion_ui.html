@@ -114,6 +114,87 @@
                line-height:1.35; padding:0 2px; transition:color .15s; }
   .w-mem-del:hover { color:#ff4444; }
   .w-mem-empty { font-size:.8rem; color:var(--muted); }
+  /* CARD widget (generic, from skills) */
+  .widget[data-wtype="card"] { width:240px; }
+  .w-card-line { font-size:.82rem; color:var(--text); line-height:1.4; padding:3px 0; }
+
+  /* ══════════════════════════════════════
+     CHAT MODE — typed conversation in place of the orb
+  ══════════════════════════════════════ */
+  #mode-btn { font-family:'Orbitron',sans-serif; font-size:9px; letter-spacing:2px; color:var(--accent);
+              background:rgba(0,200,255,0.06); border:1px solid var(--border); border-radius:20px;
+              padding:5px 12px; cursor:pointer; transition:background .15s, box-shadow .15s; }
+  #mode-btn:hover { background:rgba(0,200,255,0.14); box-shadow:var(--glow); }
+  #chat-view { display:none; position:absolute; inset:0; z-index:5; flex-direction:column; gap:10px; }
+  body.chat-mode #chat-view { display:flex; }
+  body.chat-mode #centre > :not(#chat-view):not(#widget-layer) { display:none; }
+  body.chat-mode #conv-panel { display:none; }
+  body.chat-mode #sleep-overlay { display:none !important; }     /* typing wakes him instead */
+  /* Switching between workspace and chat: the old view lifts away, the new one rises in */
+  @keyframes mode-out    { to   { opacity:0; transform:translateY(-10px) scale(.98); } }
+  @keyframes mode-in-up  { from { opacity:0; transform:translateY(18px); }  to { opacity:1; transform:none; } }
+  @keyframes mode-in-pop { from { opacity:0; transform:scale(.92); filter:blur(2px); } to { opacity:1; transform:none; filter:none; } }
+  body.mode-leaving:not(.chat-mode) #centre > :not(#widget-layer):not(#chat-view),
+  body.mode-leaving:not(.chat-mode) #conv-panel,
+  body.mode-leaving.chat-mode #chat-view { animation:mode-out .2s ease-in forwards; pointer-events:none; }
+  body.mode-anim.chat-mode #chat-log        { animation:mode-in-up .4s cubic-bezier(.2,.8,.2,1) both; }
+  body.mode-anim.chat-mode #chat-input-row  { animation:mode-in-up .45s .07s cubic-bezier(.2,.8,.2,1) both; }
+  body.mode-anim:not(.chat-mode) #orb-wrap        { animation:mode-in-pop .5s cubic-bezier(.2,.8,.2,1) both; }
+  body.mode-anim:not(.chat-mode) #orion-title     { animation:mode-in-up .45s .06s cubic-bezier(.2,.8,.2,1) both; }
+  body.mode-anim:not(.chat-mode) #transcript-wrap { animation:mode-in-up .45s .1s cubic-bezier(.2,.8,.2,1) both; }
+  body.mode-anim:not(.chat-mode) #sys-row         { animation:mode-in-up .45s .14s cubic-bezier(.2,.8,.2,1) both; }
+  body.mode-anim:not(.chat-mode) #conv-panel      { animation:mode-in-up .45s .08s cubic-bezier(.2,.8,.2,1) both; }
+  @media (prefers-reduced-motion: reduce) {
+    body.mode-leaving *, body.mode-anim * { animation:none !important; }
+  }
+  #chat-log { flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:10px;
+              padding:6px 6px 6px 2px; scrollbar-width:thin; }
+  .chat-empty { margin:auto; text-align:center; color:var(--muted); font-size:.95rem; line-height:1.6; }
+  .chat-empty b { font-family:'Orbitron',sans-serif; font-size:11px; letter-spacing:3px; color:var(--accent); font-weight:400; }
+  .chat-msg { max-width:72%; padding:10px 14px; border-radius:16px; font-size:1rem; line-height:1.45;
+              white-space:pre-wrap; word-break:break-word; animation:chat-in .2s ease-out; }
+  @keyframes chat-in { from{opacity:0;transform:translateY(6px)} to{opacity:1;transform:none} }
+  .chat-msg.you   { align-self:flex-end; background:rgba(0,200,255,0.14); border:1px solid rgba(0,200,255,0.3);
+                    border-bottom-right-radius:4px; }
+  .chat-msg.orion { align-self:flex-start; background:var(--panel); border:1px solid var(--border);
+                    border-bottom-left-radius:4px; color:#cfeee0; }
+  .chat-msg .chat-who { display:block; font-family:'Orbitron',sans-serif; font-size:8px; letter-spacing:2px;
+                        margin-bottom:4px; opacity:.7; }
+  .chat-msg.you .chat-who { color:var(--accent); text-align:right; }
+  .chat-msg.orion .chat-who { color:#70cc90; }
+  .chat-msg.spoken .chat-who::after { content:' · SPOKEN'; opacity:.6; }
+  /* Markdown in Orion's chat replies */
+  .chat-msg .md { white-space:normal; }
+  .md p { margin:0 0 .55em; } .md p:last-child { margin-bottom:0; }
+  .md ul, .md ol { margin:.2em 0 .6em 1.3em; } .md li { margin:.2em 0; }
+  .md strong { color:#e8fff4; font-weight:600; }
+  .md code { font-family:Consolas,'Courier New',monospace; font-size:.88em; background:rgba(0,200,255,0.1);
+             border:1px solid rgba(0,200,255,0.18); border-radius:5px; padding:1px 5px; }
+  .md pre { background:#030810; border:1px solid var(--border); border-radius:10px; padding:10px 12px;
+            margin:.4em 0 .7em; overflow-x:auto; }
+  .md pre code { background:none; border:none; padding:0; font-size:.85em; white-space:pre; color:#bfe9ff; }
+  .md .md-h { font-family:'Orbitron',sans-serif; font-size:.78em; letter-spacing:2px; color:var(--accent);
+              text-transform:uppercase; margin:.7em 0 .35em; }
+  .md a { color:var(--accent); text-decoration:underline; cursor:pointer; }
+  .md blockquote { border-left:2px solid var(--accent2); padding-left:10px; color:var(--muted); margin:.3em 0; }
+  .chat-msg.live .md > :last-child::after, .chat-msg.live .md:empty::after { content:'▍'; color:var(--accent); animation:chat-caret 1s steps(2) infinite; }
+  @keyframes chat-caret { 50%{opacity:0} }
+  #chat-typing { align-self:flex-start; display:none; gap:5px; padding:12px 16px; border-radius:16px;
+                 background:var(--panel); border:1px solid var(--border); }
+  #chat-typing.on { display:flex; }
+  #chat-typing span { width:6px; height:6px; border-radius:50%; background:var(--accent); opacity:.3;
+                      animation:chat-dot 1.2s infinite; }
+  #chat-typing span:nth-child(2){animation-delay:.2s} #chat-typing span:nth-child(3){animation-delay:.4s}
+  @keyframes chat-dot { 0%,60%,100%{opacity:.25;transform:none} 30%{opacity:1;transform:translateY(-3px)} }
+  #chat-input-row { display:flex; gap:10px; align-items:flex-end; padding-bottom:22px; }
+  #chat-input { flex:1; resize:none; max-height:140px; min-height:46px; background:var(--panel); color:var(--text);
+                border:1px solid var(--border); border-radius:14px; padding:12px 16px; font:inherit; font-size:1rem;
+                outline:none; transition:border-color .15s, box-shadow .15s; }
+  #chat-input:focus { border-color:rgba(0,200,255,0.55); box-shadow:var(--glow); }
+  #chat-send { height:46px; padding:0 20px; border-radius:14px; border:1px solid rgba(0,200,255,0.4);
+               background:rgba(0,200,255,0.12); color:var(--accent); font-family:'Orbitron',sans-serif;
+               font-size:10px; letter-spacing:2px; cursor:pointer; }
+  #chat-send:hover { background:rgba(0,200,255,0.22); }
 
   /* ══════════════════════════════════════
      WIDGET LAYER
@@ -148,6 +229,13 @@
   .widget.closing[data-slot="mid-right"] { animation:w-out-mid .25s ease-in both; }
   @keyframes w-in-mid { from{opacity:0;transform:translateY(calc(-50% + 10px)) scale(.88)} to{opacity:1;transform:translateY(-50%) scale(1)} }
 
+  /* Moved by hand: placed with left/top instead of a slot */
+  .widget[data-slot="free"] { animation:w-fade .25s ease-out both; }
+  .widget.closing[data-slot="free"] { animation:w-out .25s ease-in both; }
+  .widget.dragging { animation:none !important; cursor:grabbing; box-shadow:0 0 24px rgba(0,200,255,.35); opacity:.95; }
+  .widget.dragging * { cursor:grabbing !important; user-select:none; }
+  @keyframes w-fade { from{opacity:0} to{opacity:1} }
+  .widget-header { cursor:grab; touch-action:none; }
   .widget-header { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
   .widget-title  { font-family:'Orbitron',sans-serif; font-size:9px; letter-spacing:3px; color:var(--accent); text-transform:uppercase; }
   .widget-close  { background:none; border:none; cursor:pointer; color:var(--muted); font-size:14px; line-height:1; padding:0 2px; transition:color .15s; }
@@ -249,6 +337,7 @@
   #todo-list-ul li.done { color:var(--muted); text-decoration:line-through; }
   #todo-list-ul li.done .todo-tick { color:#00ff88; }
   .todo-tick  { font-size:10px; color:var(--accent); flex-shrink:0; }
+  .todo-tick[onclick] { cursor:pointer; } .todo-tick[onclick]:hover { color:#00ff88; }
   .todo-empty { color:var(--muted); font-size:.85rem; font-style:italic; padding:4px 0; }
   .todo-remove { margin-left:auto; background:none; border:none; color:var(--muted); font-size:12px; cursor:pointer; padding:0 2px; line-height:1; opacity:0; transition:opacity .15s, color .15s; flex-shrink:0; }
   #todo-list-ul li:hover .todo-remove { opacity:1; }
@@ -357,11 +446,23 @@
   <div id="status-block">
     <div id="status-badge"><div id="status-dot"></div><span id="status-label">ONLINE</span></div>
     <div id="version-tag">ORION MK2</div>
+    <button id="mode-btn" onclick="toggleMode()" title="Switch between the workspace and typed chat">CHAT</button>
   </div>
 </header>
 
 <main id="centre">
   <div id="widget-layer"></div>
+
+  <section id="chat-view">
+    <div id="chat-log">
+      <div class="chat-empty"><b>CHAT MODE</b><br>Type to Orion here — he'll reply in text and stay quiet.<br>Speak to him and he'll answer out loud, as usual.</div>
+      <div id="chat-typing"><span></span><span></span><span></span></div>
+    </div>
+    <div id="chat-input-row">
+      <textarea id="chat-input" rows="1" placeholder="Message Orion…  (Enter to send, Shift+Enter for a new line)"></textarea>
+      <button id="chat-send" onclick="sendChat()">SEND</button>
+    </div>
+  </section>
 
   <div id="orb-wrap" onclick="stopOrion()" title="Click to stop Orion talking">
     <svg id="orb-svg" viewBox="0 0 200 200" fill="none">
@@ -545,13 +646,16 @@ function updateNewsList(items){
 }
 
 // ─── CONVERSATION LOG ─────────────────────────────────────
-function addConvEntry(role, text){
+function addConvEntry(role, text, typed){
+  if(role==='you' && typed===undefined) _lastYouTyped=false;   // came from the microphone
+  _chatAdd(role, text);
   const entries = document.getElementById('conv-entries');
   if(!entries) return;
   const ph = entries.querySelector('.conv-empty');
   if(ph) ph.remove();
   // Orion speaks sentence by sentence — join them into one reply
   const last = entries.lastElementChild;
+  if(role === 'orion') text = text.replace(/\*\*|__|`/g, '');      // panel shows plain text
   if(role === 'orion' && last && last.dataset.role === 'orion'){
     const t = last.querySelector('.conv-text');
     t.textContent = t.textContent + ' ' + text;
@@ -566,6 +670,171 @@ function addConvEntry(role, text){
   entries.scrollTop = entries.scrollHeight;
   while(entries.children.length > 20) entries.removeChild(entries.firstChild);
 }
+
+// ─── CHAT MODE ────────────────────────────────────────────
+// The chat shows the same conversation as the panel (spoken and typed).
+// Typed messages go to Python's send_text(); Orion replies in text only.
+let _typedPending = false;     // waiting on a reply to something typed
+let _lastYouTyped = false;
+
+let _modeSwitching = false;
+function setMode(mode, loading){
+  const chat = mode === 'chat', body = document.body;
+  const apply = () => {
+    body.classList.toggle('chat-mode', chat);
+    document.getElementById('mode-btn').textContent = chat ? 'WORKSPACE' : 'CHAT';
+    if(!loading) _saveSetting('mode', mode);
+    if(chat){ const i=document.getElementById('chat-input'); setTimeout(()=>i.focus(),50); _chatScroll(); }
+  };
+  const already = body.classList.contains('chat-mode') === chat;
+  if(loading || already){ apply(); return; }            // startup: no animation
+  if(_modeSwitching) return;                            // ignore double-clicks mid-switch
+  _modeSwitching = true;
+  body.classList.add('mode-leaving');                   // old view lifts away…
+  setTimeout(()=>{
+    body.classList.remove('mode-leaving');
+    body.classList.add('mode-anim');                    // …new view rises in
+    apply();
+    _chatScroll();
+    setTimeout(()=>{ body.classList.remove('mode-anim'); _modeSwitching = false; }, 650);
+  }, 200);
+}
+function toggleMode(){ setMode(document.body.classList.contains('chat-mode') ? 'workspace' : 'chat'); }
+
+function _chatScroll(){ const log=document.getElementById('chat-log'); log.scrollTop=log.scrollHeight; }
+
+function _chatAdd(role, text){
+  const log=document.getElementById('chat-log'), typing=document.getElementById('chat-typing');
+  const empty=log.querySelector('.chat-empty'); if(empty) empty.remove();
+  if(role==='orion' && _live){ _liveSentences.push(text); return; }   // already streamed in
+  if(role==='you') _finishLive();
+  const last=typing.previousElementSibling;
+  if(role==='orion' && last && last.classList.contains('orion')){          // same reply, next sentence
+    _setOrionText(last, (last.dataset.raw||'') + ' ' + text);
+  } else {
+    const m=document.createElement('div');
+    m.className='chat-msg '+role+(role==='orion' && !_lastYouTyped ? ' spoken' : '');
+    m.innerHTML=`<span class="chat-who">${role==='you'?'YOU':'ORION'}</span><span class="chat-text${role==='orion'?' md':''}"></span>`;
+    if(role==='orion') _setOrionText(m, text); else m.querySelector('.chat-text').textContent=text;
+    log.insertBefore(m, typing);
+    while(log.querySelectorAll('.chat-msg').length > 200) log.querySelector('.chat-msg').remove();
+  }
+  if(role==='orion'){ _typedPending=false; typing.classList.remove('on'); }
+  _chatScroll();
+}
+
+function sendChat(){
+  const input=document.getElementById('chat-input');
+  const text=input.value.trim(); if(!text) return;
+  input.value=''; _autoGrow(input);
+  _lastYouTyped=true;
+  addConvEntry('you', text, true);                  // shows in the chat and the panel
+  _typedPending=true; document.getElementById('chat-typing').classList.add('on'); _chatScroll();
+  if(window.pywebview && pywebview.api && pywebview.api.send_text) pywebview.api.send_text(text);
+}
+
+// ─── MARKDOWN (Orion's chat replies) ─────────────────────
+// A small, safe renderer: everything is HTML-escaped first, then **bold**,
+// *italic*, `code`, ```code blocks```, # headings, lists, > quotes and links.
+function _setOrionText(msgEl, raw){
+  msgEl.dataset.raw = raw;
+  msgEl.querySelector('.chat-text').innerHTML = mdToHtml(raw);
+}
+
+function _mdInline(s){
+  return s
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
+    .replace(/(^|[\s(])\*([^*\s](?:[^*\n]*[^*\s])?)\*(?=[\s).,!?:;]|$)/g, '$1<em>$2</em>')   // not "2 * 3 * 4"
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a data-href="$2">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (all, pre, url)=>{
+      const tail = url.match(/[.,!?;:]+$/); if(tail) url = url.slice(0, -tail[0].length);  // "…/filters." — the dot isn't part of it
+      return `${pre}<a data-href="${url}">${url}</a>${tail ? tail[0] : ''}`;
+    });
+}
+
+function mdToHtml(text){
+  const src = escapeHtml(text || '').replace(/\r/g,'');
+  // Lists written on one line ("1. Gravel 2. Sand …") — put each item on its own line
+  const fixed = src.replace(/([.:!?)])\s+(\d{1,2}\.\s+(?=\S))/g, '$1\n$2');
+  const out = []; let list = null, para = [], code = null;
+  const flushPara = () => { if(para.length){ out.push('<p>'+_mdInline(para.join('<br>'))+'</p>'); para=[]; } };
+  const flushList = () => { if(list){ out.push(`<${list.tag}>`+list.items.map(i=>'<li>'+_mdInline(i)+'</li>').join('')+`</${list.tag}>`); list=null; } };
+  for(const line of fixed.split('\n')){
+    if(code !== null){
+      if(/^\s*```/.test(line)){ out.push('<pre><code>'+code.join('\n')+'</code></pre>'); code=null; }
+      else code.push(line);
+      continue;
+    }
+    if(/^\s*```/.test(line)){ flushPara(); flushList(); code=[]; continue; }
+    let m;
+    if((m = line.match(/^\s*#{1,6}\s+(.*)/))){ flushPara(); flushList(); out.push('<div class="md-h">'+_mdInline(m[1])+'</div>'); continue; }
+    if((m = line.match(/^\s*[-*•]\s+(.*)/)) || (m = line.match(/^\s*\d{1,2}[.)]\s+(.*)/))){
+      const tag = /^\s*\d/.test(line) ? 'ol' : 'ul';
+      flushPara(); if(list && list.tag!==tag) flushList();
+      if(!list) list = {tag, items:[]};
+      list.items.push(m[1]); continue;
+    }
+    if((m = line.match(/^\s*&gt;\s?(.*)/))){ flushPara(); flushList(); out.push('<blockquote>'+_mdInline(m[1])+'</blockquote>'); continue; }
+    if(!line.trim()){ flushPara(); flushList(); continue; }
+    if(list && /^\s{2,}\S/.test(line)){ list.items[list.items.length-1] += ' ' + line.trim(); continue; }
+    flushList(); para.push(line);
+  }
+  if(code !== null) out.push('<pre><code>'+code.join('\n')+'</code></pre>');   // still streaming
+  flushPara(); flushList();
+  return out.join('');
+}
+
+// Links open in your normal browser, not inside Orion's window
+document.addEventListener('click', e=>{
+  const a = e.target.closest('a[data-href]'); if(!a) return;
+  e.preventDefault();
+  if(window.pywebview && pywebview.api && pywebview.api.open_link) pywebview.api.open_link(a.dataset.href);
+});
+
+// Typed replies stream in word by word. The live bubble shows the text as it's
+// written; the finished sentences (what Orion actually kept) replace it at the end.
+let _live = null, _liveSentences = [];
+function chatStream(text){
+  const log=document.getElementById('chat-log'), typing=document.getElementById('chat-typing');
+  if(!_live){
+    const empty=log.querySelector('.chat-empty'); if(empty) empty.remove();
+    _live=document.createElement('div'); _liveSentences=[];
+    _live.className='chat-msg orion live';
+    _live.innerHTML='<span class="chat-who">ORION</span><span class="chat-text md"></span>';
+    log.insertBefore(_live, typing);
+  }
+  _setOrionText(_live, text);
+  typing.classList.remove('on');
+  _chatScroll();
+}
+function _finishLive(){
+  if(!_live) return;
+  if(_liveSentences.length){
+    // Keep the text as written (line breaks, lists) up to the last sentence Orion
+    // actually kept — that drops a half-finished one at the end
+    const raw=_live.dataset.raw||'', lastS=_liveSentences[_liveSentences.length-1];
+    const at=raw.lastIndexOf(lastS);
+    _setOrionText(_live, at>=0 ? raw.slice(0, at+lastS.length) : _liveSentences.join(' '));
+  }
+  _live.classList.remove('live'); _live=null; _liveSentences=[];
+}
+
+// Python: a typed request has been fully handled (some commands say nothing)
+function chatDone(){ _finishLive(); _typedPending=false; document.getElementById('chat-typing').classList.remove('on'); }
+
+function _autoGrow(el){ el.style.height='auto'; el.style.height=Math.min(el.scrollHeight,140)+'px'; }
+
+(function(){
+  const input=document.getElementById('chat-input');
+  input.addEventListener('keydown', e=>{
+    if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); sendChat(); }
+  });
+  input.addEventListener('input', ()=>_autoGrow(input));
+  // once the whole script has run (the saved settings are defined further down)
+  window.addEventListener('DOMContentLoaded', ()=>setMode(_uiSettings.mode||'workspace', true));
+})();
 
 // ─── WEATHER HEADER ───────────────────────────────────────
 const WMO={0:'☀️',1:'🌤️',2:'⛅',3:'☁️',45:'🌫️',51:'🌦️',53:'🌦️',55:'🌧️',61:'🌧️',63:'🌧️',65:'🌧️',71:'❄️',73:'❄️',75:'❄️',80:'🌦️',81:'🌦️',82:'⛈️',95:'⛈️',96:'⛈️',99:'⛈️'};
@@ -594,15 +863,27 @@ function updateTodoList(tasks){
     const li=document.createElement('li');
     li.className=t.done?'done':'';
     li.dataset.task=t.text;
-    li.innerHTML=`<span class="todo-tick">${t.done?'✓':'◆'}</span><span style="flex:1">${escapeHtml(t.text)}</span><button class="todo-remove" onclick="_removeTodoItem(this)" title="Remove">✕</button>`;
+    li.innerHTML=`<span class="todo-tick"${t.done?'':' onclick="_completeTodoItem(this)" title="Mark as done"'}>${t.done?'✓':'◆'}</span><span style="flex:1">${escapeHtml(t.text)}</span><button class="todo-remove" onclick="_removeTodoItem(this)" title="Remove">✕</button>`;
     ul.appendChild(li);
   });
   _refreshTaskCount(pending.length,pending[0]?pending[0].text.slice(0,22):'');
 }
 function _refreshTaskCount(n,next){document.getElementById('task-count').textContent=n+' task'+(n!==1?'s':'');document.getElementById('task-next').textContent=n===0?'All clear':(next||'');}
 const todoInput=document.getElementById('todo-input'),todoAddBtn=document.getElementById('todo-add-btn');
-function _submitTodo(){const t=todoInput.value.trim();if(!t)return;todoInput.value='';const ul=document.getElementById('todo-list-ul');const ph=ul.querySelector('.todo-empty');if(ph)ph.remove();const li=document.createElement('li');li.innerHTML=`<span class="todo-tick">◆</span><span>${escapeHtml(t)}</span>`;ul.appendChild(li);}
+function _submitTodo(){
+  const t=todoInput.value.trim();if(!t)return;todoInput.value='';
+  const ul=document.getElementById('todo-list-ul');const ph=ul.querySelector('.todo-empty');if(ph)ph.remove();
+  const li=document.createElement('li');li.style.opacity='.6';li.dataset.task=t;   // faded until Google Tasks has it
+  li.innerHTML=`<span class="todo-tick">◆</span><span style="flex:1">${escapeHtml(t)}</span>`;ul.appendChild(li);
+  if(window.pywebview&&pywebview.api&&pywebview.api.add_task_ui) pywebview.api.add_task_ui(t);   // Python redraws the list
+}
 todoAddBtn.addEventListener('click',_submitTodo);todoInput.addEventListener('keydown',e=>{if(e.key==='Enter')_submitTodo();});
+
+function _completeTodoItem(tick){
+  const li=tick.closest('li'); const task=li?li.dataset.task:null; if(!task)return;
+  li.classList.add('done'); tick.textContent='✓'; tick.onclick=null;
+  if(window.pywebview&&pywebview.api&&pywebview.api.complete_task_ui) pywebview.api.complete_task_ui(task);
+}
 
 function _removeTodoItem(btn){
   const li=btn.closest('li');
@@ -628,28 +909,100 @@ function updateCalendarList(events){
 // ═══════════════════════════════════════════════════════════
 //  W I D G E T   S Y S T E M
 // ═══════════════════════════════════════════════════════════
-const SLOTS={memory:'mid-right',timer:'top-left',weather:'top-right',forecast:'top-right',calendar:'mid-left',nowplay:'mid-right',sysdiag:'bottom-left',coin:'bottom-right',news:'mid-left'};
-const TITLES={memory:'Memory',timer:'Timer',weather:'Weather',forecast:'Forecast',calendar:'Calendar',nowplay:'Now Playing',sysdiag:'Diagnostics',coin:'Coin Flip',news:'News'};
+const SLOTS={card:'bottom-right',memory:'mid-right',timer:'top-left',weather:'top-right',forecast:'top-right',calendar:'mid-left',nowplay:'mid-right',sysdiag:'bottom-left',coin:'bottom-right',news:'mid-left'};
+const TITLES={card:'Info',memory:'Memory',timer:'Timer',weather:'Weather',forecast:'Forecast',calendar:'Calendar',nowplay:'Now Playing',sysdiag:'Diagnostics',coin:'Coin Flip',news:'News'};
 const _widgets={};
 
 // Called by Python to spawn/update a widget
 function showWidget(type,data){
-  const slot=SLOTS[type]; if(!slot)return;
+  if(!SLOTS[type])return;
   if(_widgets[type]){_widgets[type].remove();delete _widgets[type];}
+  const saved=_widgetPos()[type];                 // you dragged this one somewhere before
+  const slot=saved?'free':SLOTS[type];
   // One widget per spot — close anything else sitting there (e.g. weather → forecast)
-  Object.keys(_widgets).forEach(t=>{ if(SLOTS[t]===slot) hideWidget(t); });
+  if(slot!=='free') Object.keys(_widgets).forEach(t=>{ if(_widgets[t].dataset.slot===slot) hideWidget(t); });
   const layer=document.getElementById('widget-layer');
   const el=document.createElement('div');
   el.className='widget';el.dataset.slot=slot;el.dataset.wtype=type;
-  el.innerHTML=`<div class="widget-header"><span class="widget-title">${TITLES[type]||type}</span><button class="widget-close" onclick="hideWidget('${type}')">✕</button></div><div class="widget-body" id="wb-${type}"></div>`;
+  el.innerHTML=`<div class="widget-header" title="Drag to move · double-click to put back"><span class="widget-title">${TITLES[type]||type}</span><button class="widget-close" onclick="hideWidget('${type}')">✕</button></div><div class="widget-body" id="wb-${type}"></div>`;
   layer.appendChild(el);_widgets[type]=el;
   _renderBody(type,data);
+  if(saved) _placeAt(el,saved);
+  _makeDraggable(el,type);
+  if(type==='card'){                    // a skill's info card, with its own title
+    if(data&&data.title)el.querySelector('.widget-title').textContent=data.title;
+    clearTimeout(window._cardTimer);      // stays until you close it, unless the skill asks otherwise
+    if(data&&data.seconds) window._cardTimer=setTimeout(()=>{if(_widgets.card===el)hideWidget('card');},data.seconds*1000);
+  }
 }
+
+// ─── MOVING WIDGETS ───────────────────────────────────────
+// Drag a widget by its title bar; it stays there (next time too).
+// Double-click the title bar to send it back to its usual spot.
+function _widgetPos(){ return _uiSettings.widgetPos || {}; }
+
+function _placeAt(el,pos){                       // pos = fractions of the widget area
+  const layer=document.getElementById('widget-layer');
+  const W=layer.clientWidth, H=layer.clientHeight;
+  el.dataset.slot='free';
+  el.style.left=Math.max(0,Math.min(pos.x*W, W-el.offsetWidth))+'px';
+  el.style.top =Math.max(0,Math.min(pos.y*H, H-el.offsetHeight))+'px';
+}
+
+function _makeDraggable(el,type){
+  const head=el.querySelector('.widget-header');
+  head.addEventListener('pointerdown',e=>{
+    if(e.button!==0 || e.target.closest('.widget-close')) return;
+    e.preventDefault();
+    const layer=document.getElementById('widget-layer'), L=layer.getBoundingClientRect(), R=el.getBoundingClientRect();
+    const dx=e.clientX-R.left, dy=e.clientY-R.top;
+    el.classList.add('dragging');
+    el.dataset.slot='free';                           // from here on it's placed by hand
+    el.style.left=(R.left-L.left)+'px'; el.style.top=(R.top-L.top)+'px';
+    head.setPointerCapture(e.pointerId);
+    const move=ev=>{
+      const x=Math.max(0,Math.min(ev.clientX-L.left-dx, L.width-el.offsetWidth));
+      const y=Math.max(0,Math.min(ev.clientY-L.top-dy, L.height-el.offsetHeight));
+      el.style.left=x+'px'; el.style.top=y+'px';
+    };
+    const up=()=>{
+      head.removeEventListener('pointermove',move); head.removeEventListener('pointerup',up);
+      el.classList.remove('dragging');
+      const pos=Object.assign({},_widgetPos());
+      pos[type]={x:parseFloat(el.style.left)/L.width, y:parseFloat(el.style.top)/L.height};
+      _saveSetting('widgetPos',pos);
+    };
+    head.addEventListener('pointermove',move); head.addEventListener('pointerup',up);
+  });
+  head.addEventListener('dblclick',e=>{
+    if(e.target.closest('.widget-close')) return;
+    const pos=Object.assign({},_widgetPos()); delete pos[type]; _saveSetting('widgetPos',pos);
+    el.style.left=el.style.top=''; el.dataset.slot=SLOTS[type];
+  });
+}
+
+// ─── UI SETTINGS (chat/workspace, widget spots) ───────────
+// Kept by Python in ui_settings.json so they survive restarts.
+let _uiSettings={};
+try{ _uiSettings=JSON.parse(localStorage.getItem('orion-ui')||'{}')||{}; }catch(e){}
+function _saveSetting(key,value){
+  _uiSettings[key]=value;
+  try{ localStorage.setItem('orion-ui',JSON.stringify(_uiSettings)); }catch(e){}
+  if(window.pywebview&&pywebview.api&&pywebview.api.save_ui_setting) pywebview.api.save_ui_setting(key,value);
+}
+function applyUiSettings(s){                     // called by Python at startup
+  _uiSettings=Object.assign({},_uiSettings,s||{});
+  if(_uiSettings.mode) setMode(_uiSettings.mode,true);
+}
+
+// "Clear the screen" — close every widget at once
+function clearWidgets(){ Object.keys(_widgets).forEach(t=>hideWidget(t)); }
 
 // Called by Python or ✕ button
 function hideWidget(type){
   const el=_widgets[type]; if(!el)return;
   delete _widgets[type];               // forget it straight away so updates can't revive it
+  if(window.pywebview&&pywebview.api&&pywebview.api.widget_closed) pywebview.api.widget_closed(type);
   el.classList.add('closing');
   const remove=()=>el.remove();
   el.addEventListener('animationend',remove,{once:true});
@@ -668,6 +1021,7 @@ function _renderBody(type,data){
     case'coin':     _rCoin(b,data);break;
     case'news':     _rNews(b,data);break;
     case'memory':   _rMemory(b,data);break;
+    case'card':     _rCard(b,data);break;
   }
 }
 
@@ -723,7 +1077,7 @@ function _rForecast(body,days){
     `<div class="w-fc-cond">${escapeHtml(cap(d.condition))}</div></span>`+
     `<span class="w-fc-temp">${d.max_temp}°<span class="w-fc-low"> ${d.min_temp}°</span></span></div>`).join('');
   clearTimeout(_forecastHide);
-  _forecastHide=setTimeout(()=>hideWidget('forecast'),30000);   // tidy itself away
+  // (stays until you close it or say "clear the screen")
 }
 
 function _rWeather(body,data){
@@ -748,6 +1102,12 @@ function updateNowPlaying(data){
 function _rNowPlay(body,data){
   const track=(data&&data.track)||'Now Playing';const artist=(data&&data.artist)||'Spotify';const paused=data&&data.paused;
   body.innerHTML=`<div class="w-np-track">${escapeHtml(track)}</div><div class="w-np-sub">${escapeHtml(artist)}</div><div class="w-np-bars${paused?' w-np-paused':''}"><div class="w-np-bar"></div><div class="w-np-bar"></div><div class="w-np-bar"></div><div class="w-np-bar"></div><div class="w-np-bar"></div></div>`;
+}
+
+// ── CARD (generic, for skills: show_card(title, text)) ──
+function _rCard(body,data){
+  const lines=(data&&data.lines)||[];
+  body.innerHTML=lines.map(l=>`<div class="w-card-line">${escapeHtml(l)}</div>`).join('');
 }
 
 // ── MEMORY ──

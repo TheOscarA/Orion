@@ -1,84 +1,164 @@
-# Orion MK1 — Local Voice Assistant
+# Orion MK2
 
-Orion MK1 is a Python-based local voice assistant for Windows. It combines speech recognition, text-to-speech, and desktop automation to run spoken commands and respond through a simple GUI.
+Orion is a local voice assistant for Windows, built in Python. It combines a desktop interface, microphone input, text-to-speech, local AI through Ollama, and modular skills for controlling and retrieving information on the PC.
 
 ## Features
 
-- Local voice assistant with microphone input
-- Natural voice output using `edge_tts`
-- Speech recognition via `SpeechRecognition` (Google Web Speech API by default)
-- Built-in commands for search, media control, timers, notes, and system actions
-- Modular command handlers for easier extension
+- Wake-word and continuous microphone listening
+- Online speech recognition with an offline backup
+- Microsoft Edge text-to-speech with an offline Piper backup
+- Local chat and command routing through Ollama
+- Text chat mode alongside voice mode
+- Timers, to-do lists, calendar events, music, volume, brightness, apps, weather, news, web search, and more
+- Read-only Gmail and Google Tasks integration
+- Telegram remote control
+- Reloadable skills and long-term memory
 
 ## Requirements
 
-- Python 3.13 only — `pygame` and other libraries is not supported on Python 3.14
-- Windows 10 / 11
-- A working microphone and internet connection for default speech recognition
+- **Python 3.13 only**. Python 3.14 is not supported because dependencies including `pygame` do not support it.
+- Windows 10 or Windows 11
+- A working microphone and speakers
+- Internet access for online speech recognition and Microsoft Edge TTS
+- [Ollama](https://ollama.com/) for local AI responses
 
-## Setup
+## Installation
 
-1. Create and activate a virtual environment:
+1. Install Python 3.13 and Ollama.
+
+2. Create and activate a virtual environment:
 
 ```powershell
-python -m venv .venv-1
+py -3.13 -m venv .venv-1
 & .\.venv-1\Scripts\Activate.ps1
 ```
 
-2. Install the project dependencies:
+3. Install the Python dependencies:
 
 ```powershell
-pip install -r requirements.txt
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
 ```
 
-3. Start Orion:
+4. Download Orion's language model:
 
 ```powershell
-& .venv-1\Scripts\python.exe .\main.py
+ollama pull qwen2.5:7b
 ```
 
-## How to use
+5. Start Orion:
 
-- Speak a command when Orion is listening.
-- Orion will announce that it is ready, then process your query.
-- Use wake and sleep phrases to control the assistant state.
+```powershell
+python .\main.py
+```
 
-### Wake / sleep commands
+## Usage
 
-- Sleep: `go to sleep`, `sleep now`
-- Wake: `wake up`, `are you there`, `hey orion`, `orion`
+Speak a command while Orion is listening. You can also use the chat interface to type requests.
+
+### Wake and sleep
+
+- Wake: `Orion`, `hey Orion`, `wake up`, `are you there`
+- Sleep: `go to sleep`, `sleep now`, `goodnight Orion`
+
+While Orion is speaking or thinking, press `|` or use the UI stop control to interrupt it.
+
+### Example requests
+
+- `What time is it?`
+- `Set a timer for ten minutes`
+- `What's the weather today?`
+- `Open Spotify`
+- `Set the volume to forty percent`
+- `What's on my calendar tomorrow?`
+- `Summarise my latest emails`
+- `Search the web for the latest technology news`
+
+## Optional integrations
+
+### Google Calendar, Tasks, and Gmail
+
+Orion shares one Google sign-in for Calendar, Tasks, and read-only Gmail access.
+
+1. Create a Google Cloud project.
+2. Enable the required APIs.
+3. Download OAuth credentials as `credentials.json` in the project folder.
+4. Start Orion and approve the requested permissions in your browser.
+
+Google credentials and tokens are private and should not be committed.
+
+### Telegram remote control
+
+To control Orion through Telegram:
+
+1. Message `@BotFather` and create a bot.
+2. Copy `telegram.example.json` to `telegram.json`.
+3. Replace `PASTE_YOUR_BOTFATHER_TOKEN_HERE` with your bot token.
+4. Start Orion and message the bot once to pair your account.
+
+`telegram.json` is excluded from Git and should remain private.
 
 ## Project layout
 
-- `main.py` — main application entry point, UI, speech engine, and command dispatcher
-- `GreetMe.py` — greeting and startup voice helper
-- `SearchNow.py` — web search helper utilities
-- `requirements.txt` — Python dependencies
-- `orion_ui.html` — optional UI markup for the assistant interface
+- `main.py` — application startup and the microphone loop
+- `orion.py` — model settings, personality, speech, and UI helpers
+- `brain.py` — request routing and command dispatch
+- `skill_system.py` — skill discovery and loading
+- `skills/` — modular command implementations
+- `google_auth.py` / `gmail_control.py` — Google integrations
+- `phone_link.py` — Telegram remote control
+- `*_control.py` — hardware, system, memory, voice, and feature helpers
+- `orion_ui.html` — desktop interface
+- `memory/` — long-term memory and wishlist, created at runtime
+
+For details on adding abilities, see [skills/README.md](skills/README.md).
+
+## Development
+
+Test command routing without starting the microphone or UI:
+
+```powershell
+python .\test_brain.py
+```
+
+Say `reload skills` while Orion is running to load new or edited skill files without restarting. Changes to helper modules such as `orion.py`, `brain.py`, or `*_control.py` require a restart.
 
 ## Troubleshooting
 
-### Microphone issues
+### Wrong Python version
 
-- Ensure your microphone is enabled and accessible to Python.
-- If `speech_recognition` raises `WaitTimeoutError`, the app is waiting for speech and may need a longer timeout.
-- Try running the script from the same shell where the virtual environment is activated.
+Make sure Orion runs under Python 3.13:
 
-### Text-to-speech issues on Windows
+```powershell
+python --version
+python -c "import pygame; print(pygame.version.ver)"
+```
 
-- `edge_tts` depends on the Microsoft Edge runtime.
-- If speech audio does not play, verify Edge is installed and your default audio device is working.
+### Ollama is unavailable
 
-### Wake-word detection
+Confirm Ollama is running and that the model is installed:
 
-- Orion uses Google speech recognition for wake words by default.
-- For offline wake-word support, consider integrating PocketSphinx or another dedicated offline wake-word engine.
+```powershell
+ollama list
+ollama pull qwen2.5:7b
+```
 
-## Development notes
+### Microphone is not detected
 
-- Command modules should accept a shared `speak` callable instead of creating their own TTS engine.
-- The dispatcher inspects function signatures to call commands with the correct parameters.
-- Add new command modules by following the existing structure in `main.py` and supporting files.
+- Confirm the microphone is enabled in Windows.
+- Select it as the default input device.
+- Grant microphone permission to the terminal and application.
+- Run Orion from the activated virtual environment.
+
+### No speech audio
+
+- Confirm Edge is installed and a speaker/output device is available.
+- Check Windows volume and app audio settings.
+- If Edge TTS fails, Orion can switch to the offline backup voice when it is configured.
+
+### Speech recognition is unavailable
+
+Google speech recognition requires internet access. If recognition fails, Orion attempts its offline ear and backup voice integrations.
 
 ---
 

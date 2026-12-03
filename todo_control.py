@@ -11,23 +11,12 @@ Tasks are stored in your default Google Tasks list (@default).
 ──────────────────────────────────────────────────────────
 """
 
-import os
 
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
-# ── Auth — shared with calendar_control ───────────────────
-SCOPES = [
-    "https://www.googleapis.com/auth/calendar",
-    "https://www.googleapis.com/auth/tasks",
-]
-
-_BASE            = os.path.dirname(os.path.abspath(__file__))
-CREDENTIALS_FILE = os.path.join(_BASE, "credentials.json")
-TOKEN_FILE       = os.path.join(_BASE, "token.json")
+# ── Auth — one Google login for calendar, tasks and email (google_auth.py) ──
+from google_auth import get_credentials
 
 # Default tasklist ID — "@default" is always the primary list
 TASKLIST_ID = "@default"
@@ -35,26 +24,10 @@ TASKLIST_ID = "@default"
 
 def _get_service():
     """Authenticate and return a Google Tasks API service object."""
-    creds = None
-
-    if os.path.exists(TOKEN_FILE):
-        creds = Credentials.from_authorized_user_file(TOKEN_FILE, SCOPES)
-
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            if not os.path.exists(CREDENTIALS_FILE):
-                raise TaskError(
-                    "credentials.json not found. "
-                    "Download it from Google Cloud Console."
-                )
-            flow  = InstalledAppFlow.from_client_secrets_file(CREDENTIALS_FILE, SCOPES)
-            creds = flow.run_local_server(port=0)
-        with open(TOKEN_FILE, "w") as f:
-            f.write(creds.to_json())
-
-    return build("tasks", "v1", credentials=creds)
+    try:
+        return build("tasks", "v1", credentials=get_credentials())
+    except FileNotFoundError as e:
+        raise TaskError(str(e))
 
 
 # ── Helpers ───────────────────────────────────────────────
@@ -149,20 +122,24 @@ def read_tasks(include_done: bool = False) -> str:
         raise TaskError(f"Could not read tasks: {e}") from e
 
 
-def complete_task(task: str) -> str:
+def _matches(title: str, wanted: str, exact: bool) -> bool:
+    title, wanted = title.strip().lower(), wanted.strip().lower()
+    return title == wanted if exact else wanted in title
+
+
+def complete_task(task: str, exact: bool = False) -> str:
     """
-    Mark a task as complete by partial name match (case-insensitive).
+    Mark a task as complete by partial name match (case-insensitive),
+    or by its exact name (exact=True, used by the panel).
     Returns a spoken confirmation.
     """
-    task_low = task.strip().lower()
-
     try:
         service   = _get_service()
         all_tasks = _fetch_tasks(include_completed=False)
 
         match = next(
             (t for t in all_tasks
-            if task_low in t.get("title", "").lower()
+            if _matches(t.get("title", ""), task, exact)
             and not _task_is_done(t)),
             None,
         )
@@ -183,20 +160,19 @@ def complete_task(task: str) -> str:
         raise TaskError(f"Could not complete task: {e}") from e
 
 
-def remove_task(task: str) -> str:
+def remove_task(task: str, exact: bool = False) -> str:
     """
-    Permanently delete a task by partial name match.
+    Permanently delete a task by partial name match, or by its exact name
+    (exact=True, used by the panel's ✕ so it can't delete similar tasks).
     Returns a spoken confirmation.
     """
-    task_low = task.strip().lower()
-
     try:
         service   = _get_service()
         all_tasks = _fetch_tasks(include_completed=True)
 
         matches = [
             t for t in all_tasks
-            if task_low in t.get("title", "").lower()
+            if _matches(t.get("title", ""), task, exact)
         ]
 
         if not matches:

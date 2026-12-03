@@ -1,16 +1,10 @@
 """
-SearchNow.py — Search utilities for ORION MK2
-──────────────────────────────────────────────
-Google and Wikipedia searches now route through search_control.py
-which uses DuckDuckGo + Ollama to give a spoken answer — no browser
-tab needed.
+SearchNow.py — opening searches in the browser for ORION MK2
+──────────────────────────────────────────────────────────────
+YouTube, Google and Wikipedia searches in a browser tab.
 
-This file only keeps what search_control can't do:
-    - YouTube: open a browser tab and play a video
-    - Google/Wikipedia: thin wrappers that delegate to cmd_web_search
-        via the dispatcher (handled in main.py tool definitions)
-
-pywhatkit and wikipedia dependencies removed — no longer needed.
+Answering a question from the web (no tab) is skills/web_answer.py;
+reading a web page is skills/webpage.py.
 """
 
 import webbrowser
