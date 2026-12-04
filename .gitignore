@@ -81,3 +81,5 @@ skills/drafts/
 
 # Orion run logs (one per run)
 logs/
+
+.zip
