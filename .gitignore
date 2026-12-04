@@ -1,4 +1,4 @@
-# Python cache and compiled files
+﻿# Python cache and compiled files
 __pycache__/
 *.py[cod]
 *$py.class
@@ -77,9 +77,15 @@ claude_usage.json
 claude_usage.tmp
 
 #claude code skills drafts
-skills/drafts/
+skills/_drafts/
 
 # Orion run logs (one per run)
 logs/
 
-.zip
+# Claude Code skill drafts and backups
+skills/_drafts/
+skills/_backup/
+
+# Zips (file deliveries, not part of Orion)
+*.zip
+skills/_backup/
