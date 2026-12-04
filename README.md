@@ -13,6 +13,8 @@ Orion is a local voice assistant for Windows, built in Python. It combines a des
 - Read-only Gmail and Google Tasks integration
 - Telegram remote control
 - Reloadable skills and long-term memory
+- Writes and updates his own skills with Claude Code, with checks and your approval
+- Calendar search, Claude usage limits, and a log file for every run
 
 ## Requirements
 
@@ -43,8 +45,10 @@ python -m pip install -r requirements.txt
 4. Download Orion's language model:
 
 ```powershell
-ollama pull qwen2.5:7b
+ollama pull qwen3:4b-instruct-2507-q4_K_M
 ```
+
+   It fits fully on a 6 GB graphics card. To use a different model, change `AI_MODEL` near the top of `orion.py`.
 
 5. Start Orion:
 
@@ -72,7 +76,10 @@ While Orion is speaking or thinking, press `|` or use the UI stop control to int
 - `Set the volume to forty percent`
 - `What's on my calendar tomorrow?`
 - `Summarise my latest emails`
+- `When am I going to the cinema?`
 - `Search the web for the latest technology news`
+- `How much Claude have I got left?`
+- `Make a skill that locks my laptop`
 
 ## Optional integrations
 
@@ -98,30 +105,61 @@ To control Orion through Telegram:
 
 `telegram.json` is excluded from Git and should remain private.
 
+### Claude Code: new skills and updates
+
+With [Claude Code](https://claude.com/product/claude-code) installed and logged in with your Claude account, Orion can write new skills and update existing ones:
+
+- `Make a skill that minimises windows`, or say yes when he offers after something he can't do
+- `Update the weather skill so it tells me the wind direction`
+- `Undo that update`
+
+Claude Code first says honestly whether it's a good idea. It can only read the project; Orion saves drafts in `skills/_drafts/`, checks them (they load, nothing is lost, the router tests still pass), flags anything risky, and shows you the code or the changes. Nothing is added or changed until you say yes. Old versions are kept in `skills/_backup/`. The rules Claude Code follows are in `CLAUDE.md`.
+
+Make sure `ANTHROPIC_API_KEY` is not set, so Claude Code uses your plan rather than a paid API key.
+
+### Claude usage
+
+To see your Claude plan limits ("how much Claude have I got left?"), point Claude Code's status line at Orion in `%USERPROFILE%\.claude\settings.json`:
+
+```json
+"statusLine": {
+  "type": "command",
+  "command": "C:/path/to/Orion/.venv-1/Scripts/python.exe C:/path/to/Orion/helpers/claude_statusline.py"
+}
+```
+
+The figures update whenever Claude Code is open.
+
 ## Project layout
 
 - `main.py` — application startup and the microphone loop
 - `orion.py` — model settings, personality, speech, and UI helpers
 - `brain.py` — request routing and command dispatch
 - `skill_system.py` — skill discovery and loading
-- `skills/` — modular command implementations
-- `google_auth.py` / `gmail_control.py` — Google integrations
-- `phone_link.py` — Telegram remote control
-- `*_control.py` — hardware, system, memory, voice, and feature helpers
+- `skills/` — modular command implementations (including the ones Orion wrote himself)
+- `helpers/` — Google, Telegram (`phone_link.py`), voice, hearing, memory, the skill builder, logging and other helpers
+- `tests/` — the model comparison test and its cases
 - `orion_ui.html` — desktop interface
+- `CLAUDE.md` — rules Claude Code follows when writing skills
 - `memory/` — long-term memory and wishlist, created at runtime
+- `logs/` — one log file per run, created at runtime
 
 For details on adding abilities, see [skills/README.md](skills/README.md).
 
 ## Development
 
-Test command routing without starting the microphone or UI:
+Compare models on Orion's real jobs (commands, reasoning, knowledge, summaries, personality) without starting the microphone or UI:
 
 ```powershell
-python .\test_brain.py
+python .\tests\compare_models.py
+python .\tests\compare_models.py --modes qwen3:4b-instruct-2507-q4_K_M gemma3:4b
 ```
 
-Say `reload skills` while Orion is running to load new or edited skill files without restarting. Changes to helper modules such as `orion.py`, `brain.py`, or `*_control.py` require a restart.
+Reports are saved in `tests/results/`. Add cases to `tests/cases.py`, especially requests Orion got wrong.
+
+Say `reload skills` while Orion is running to load new or edited skill files without restarting. Changes to `orion.py`, `brain.py`, `main.py` or anything in `helpers/` require a restart (or say `restart yourself`).
+
+Every run is logged to `logs/`. If something goes wrong, the newest file there has the details, including crash reports.
 
 ## Troubleshooting
 
@@ -140,7 +178,7 @@ Confirm Ollama is running and that the model is installed:
 
 ```powershell
 ollama list
-ollama pull qwen2.5:7b
+ollama pull qwen3:4b-instruct-2507-q4_K_M
 ```
 
 ### Microphone is not detected
@@ -163,4 +201,3 @@ Google speech recognition requires internet access. If recognition fails, Orion 
 ---
 
 Created by TheOscarA
-

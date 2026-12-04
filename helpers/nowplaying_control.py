@@ -13,7 +13,16 @@ pip install winrt-runtime winrt-Windows.Media.Control
 """
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as _Timeout
 from dataclasses import dataclass
+
+# Windows' media controls must always be asked from the SAME thread. Asking from
+# a second thread (e.g. "what's playing" while the widget watcher is running)
+# makes Windows raise RPC_E_WRONG_THREAD (0x8001010e) — harmless, but it shows
+# up as a scary "Windows fatal exception" dump in the log. So every question
+# goes through this one worker thread, with one event loop.
+_winrt_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="winrt")
+_loop = None
 
 
 @dataclass
@@ -89,21 +98,28 @@ async def _get_info_async() -> NowPlayingInfo | None:
     )
 
 
-def get_now_playing() -> NowPlayingInfo | None:
+def _ask_here() -> NowPlayingInfo | None:
+    """Runs on the winrt thread only."""
+    global _loop
+    if _loop is None:
+        _loop = asyncio.new_event_loop()
+    return _loop.run_until_complete(_get_info_async())
+
+
+def get_now_playing(timeout: float = 10) -> NowPlayingInfo | None:
     """
-    Synchronously fetch the current media session info.
+    Synchronously fetch the current media session info (safe from any thread).
     Returns None if nothing is playing.
-    Raises NowPlayingError if winrt is not installed.
+    Raises NowPlayingError if winrt is not installed or Windows doesn't answer.
     """
     try:
-        loop = asyncio.new_event_loop()
-        return loop.run_until_complete(_get_info_async())
+        return _winrt_thread.submit(_ask_here).result(timeout=timeout)
     except NowPlayingError:
         raise
+    except _Timeout:
+        raise NowPlayingError("Windows didn't answer in time")
     except Exception as e:
         raise NowPlayingError(f"Could not read media session: {e}") from e
-    finally:
-        loop.close()
 
 
 def format_now_playing_speech(info: NowPlayingInfo) -> str:

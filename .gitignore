@@ -68,3 +68,16 @@ memory/
 ui_settings.json
 # Telegram bot token + your chat ID (secret)
 telegram.json
+
+# Model comparison reports (tests/compare_models.py)
+tests/results/
+
+# Claude plan usage, saved by helpers/claude_statusline.py
+claude_usage.json
+claude_usage.tmp
+
+#claude code skills drafts
+skills/drafts/
+
+# Orion run logs (one per run)
+logs/

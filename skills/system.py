@@ -1,5 +1,6 @@
 """Volume, brightness, screenshots, diagnostics, shutdown/restart, windows."""
 import os
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -8,6 +9,7 @@ import psutil
 import pyautogui
 
 from orion import skill, say, speak, show_widget, remember_exchange
+from orion import request as current_request
 from helpers.volume_control import set_volume, get_volume
 from helpers.brightness_control import set_brightness, get_brightness
 from helpers.system_control import shutdown, restart
@@ -63,14 +65,42 @@ def cmd_brightness(level: int = None, change: int = None):
     _adjust("brightness", level, change, get_fn=get_brightness, set_fn=set_brightness)
 
 
-@skill(group="system", description="Take and save a screenshot.",
-       fast=[r"(?:take |grab )?(?:a )?screenshot"])
+_TO_PHONE = r"\b(?:send|text|message)\b.*\b(?:me|phone|mobile|telegram)\b|\bto my (?:phone|mobile)\b"
+
+
+@skill(group="system", description="""
+    Take a screenshot and save it. If sir asks from his phone, or asks for it to be
+    sent to him ("send me a screenshot"), it's sent to his phone too.
+    e.g. "take a screenshot", "send me a screenshot", "screenshot to my phone"
+    """, fast=[r"(?:take |grab |send me |send )?(?:a |me a )?screenshot(?: to (?:my )?(?:phone|mobile))?"])
 def cmd_screenshot():
+    from PIL import ImageGrab                          # pip install pillow
     folder = ORION_DIR / "screenshots"
     os.makedirs(folder, exist_ok=True)
-    ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    pyautogui.screenshot().save(folder / f"screenshot_{ts}.png")
-    say("Screenshot taken and saved.")
+    ts   = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    path = folder / f"screenshot_{ts}.png"
+    shot = ImageGrab.grab(all_screens=True)            # every monitor
+    shot.save(path)
+
+    wanted_on_phone = current_request.source == "phone" or \
+        re.search(_TO_PHONE, current_request.user_input or "", re.I)
+    if not wanted_on_phone:
+        say("Screenshot taken and saved.")
+        return
+    from helpers import phone_link
+    small = folder / f"screenshot_{ts}_phone.jpg"      # a smaller copy for the phone
+    shot.convert("RGB").save(small, "JPEG", quality=85)
+    sent = phone_link.send_photo(small, caption=f"Screenshot · {datetime.now():%H:%M}")
+    try:
+        small.unlink()
+    except OSError:
+        pass
+    if sent:
+        say("Screenshot sent to your phone, sir.")
+    elif not phone_link.paired():
+        say("Screenshot saved, sir, but your phone link isn't set up, so I couldn't send it.")
+    else:
+        say("Screenshot saved, sir, but I couldn't send it to your phone.")
 
 
 @skill(group="system", description="""

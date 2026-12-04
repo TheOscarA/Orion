@@ -330,6 +330,61 @@ def set_reminder(
         raise CalendarError(f"Google API error: {e}") from e
 
 
+_SEARCH_SKIP = set("""a an the my me i to of on in at for is am are was be it its
+going go when what whats what's where do does did have has got any anything something
+calendar diary schedule event events thing things""".split())
+
+
+def search_events(query: str, days_ahead: int = 365, max_results: int = 25) -> list[dict]:
+    """
+    Upcoming events matching `query` (Google's own search: title, description,
+    location). Tries the whole phrase first, then each word on its own, so
+    "going to the cinema" still finds "Cinema with Sam".
+    Raises CalendarError on failure.
+    """
+    words = [w for w in re.findall(r"[\w']+", (query or "").lower()) if w not in _SEARCH_SKIP]
+    if not words:
+        return []
+    now   = datetime.datetime.utcnow()
+    found: dict[str, dict] = {}
+    try:
+        service = _get_service()
+        for q in [" ".join(words)] + (words if len(words) > 1 else []):
+            raw = service.events().list(
+                calendarId   = "primary",
+                q            = q,
+                timeMin      = now.isoformat() + "Z",
+                timeMax      = (now + datetime.timedelta(days=days_ahead)).isoformat() + "Z",
+                maxResults   = max_results,
+                singleEvents = True,
+                orderBy      = "startTime",
+            ).execute()
+            for e in raw.get("items", []):
+                found.setdefault(e["id"], _event_to_dict(e))
+            if found:
+                break                     # the whole phrase (or this word) matched — done
+    except HttpError as e:
+        raise CalendarError(f"Google API error: {e}") from e
+    return sorted(found.values(), key=lambda e: e["start"])
+
+
+def format_search_for_speech(query: str, events: list[dict]) -> str:
+    """e.g. "Cinema with Sam is on Saturday the 12th of December at 7 in the evening, sir." """
+    if not events:
+        return f"I can't find anything about {query} on your calendar, sir."
+    grouped = group_recurring(events)
+    if len(grouped) == 1:
+        e = grouped[0]
+        if e.get("repeat"):
+            return f"{e['title']} is {e['repeat']}, next on {_fmt_date_only(e['start'])}, sir."
+        return f"{e['title']} is on {e['start_human']}, sir."
+    lines = [f"I found {len(grouped)} things, sir."]
+    lines += [f"{describe_event(e)}." for e in grouped[:3]]
+    if len(grouped) > 3:
+        lines.append(f"And {len(grouped) - 3} more.")
+    return " ".join(lines)
+
+
 def parse_day(day_str: str) -> datetime.date | None:
     """'today', 'tomorrow', 'Friday', 'the 12th', 'next Monday' -> a date."""
     text = (day_str or "").strip().lower()

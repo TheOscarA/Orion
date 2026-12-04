@@ -117,6 +117,14 @@
   /* CARD widget (generic, from skills) */
   .widget[data-wtype="card"] { width:240px; }
   .w-card-line { font-size:.82rem; color:var(--text); line-height:1.4; padding:3px 0; }
+  .widget[data-wtype="card"].has-code { width:min(520px, 46vw); }
+  .w-card-code { font-family:Consolas,'Courier New',monospace; font-size:.72rem; line-height:1.45; color:#bfe9ff;
+                 background:rgba(0,200,255,0.06); border:1px solid var(--border); border-radius:6px;
+                 padding:8px 10px; margin-top:8px; max-height:42vh; overflow:auto; white-space:pre; }
+  .w-card-code .d-add { display:block; color:#7df9ff; background:rgba(0,229,255,0.12); text-shadow:0 0 6px rgba(0,229,255,.35); }
+  .w-card-code .d-del { display:block; color:rgba(191,233,255,0.35); text-decoration:line-through; }
+  .w-card-code .d-hunk { display:block; color:rgba(0,200,255,0.55); margin-top:4px; }
+  .w-card-code .d-ctx { display:block; }
 
   /* ══════════════════════════════════════
      CHAT MODE — typed conversation in place of the orb
@@ -913,27 +921,53 @@ const SLOTS={card:'bottom-right',memory:'mid-right',timer:'top-left',weather:'to
 const TITLES={card:'Info',memory:'Memory',timer:'Timer',weather:'Weather',forecast:'Forecast',calendar:'Calendar',nowplay:'Now Playing',sysdiag:'Diagnostics',coin:'Coin Flip',news:'News'};
 const _widgets={};
 
-// Called by Python to spawn/update a widget
+// Called by Python to spawn/update a widget.
+// Most types are one window each (one weather, one timer…). Cards are different:
+// every skill gets its own card (data.id), so several can be open at once, and
+// asking the same thing again updates that card where it is.
+function _wkey(type,data){
+  if(type!=='card') return type;
+  const id=String((data&&data.id)||'info').toLowerCase().replace(/[^a-z0-9_-]/g,'');
+  return 'card:'+(id||'info');
+}
+
 function showWidget(type,data){
   if(!SLOTS[type])return;
-  if(_widgets[type]){_widgets[type].remove();delete _widgets[type];}
-  const saved=_widgetPos()[type];                 // you dragged this one somewhere before
+  const key=_wkey(type,data);
+  if(type==='card' && _widgets[key]){              // same skill again — update in place
+    _setCardHead(_widgets[key],data);
+    _renderBody(type,data,key);
+    return;
+  }
+  if(_widgets[key]){_widgets[key].remove();delete _widgets[key];}
+  const saved=_widgetPos()[key];                  // you dragged this one somewhere before
   const slot=saved?'free':SLOTS[type];
-  // One widget per spot — close anything else sitting there (e.g. weather → forecast)
-  if(slot!=='free') Object.keys(_widgets).forEach(t=>{ if(_widgets[t].dataset.slot===slot) hideWidget(t); });
+  // One widget per spot — close anything else sitting there (e.g. weather → forecast).
+  // A new card never closes anything; it sits a little offset instead.
+  if(slot!=='free' && type!=='card') Object.keys(_widgets).forEach(t=>{ if(_widgets[t].dataset.slot===slot) hideWidget(t); });
   const layer=document.getElementById('widget-layer');
   const el=document.createElement('div');
-  el.className='widget';el.dataset.slot=slot;el.dataset.wtype=type;
-  el.innerHTML=`<div class="widget-header" title="Drag to move · double-click to put back"><span class="widget-title">${TITLES[type]||type}</span><button class="widget-close" onclick="hideWidget('${type}')">✕</button></div><div class="widget-body" id="wb-${type}"></div>`;
-  layer.appendChild(el);_widgets[type]=el;
-  _renderBody(type,data);
+  el.className='widget';el.dataset.slot=slot;el.dataset.wtype=type;el.dataset.key=key;
+  el.innerHTML=`<div class="widget-header" title="Drag to move · double-click to put back"><span class="widget-title">${TITLES[type]||type}</span><button class="widget-close" onclick="hideWidget('${key}')">✕</button></div><div class="widget-body" id="wb-${key}"></div>`;
+  layer.appendChild(el);
+  const others=Object.keys(_widgets).filter(k=>_widgets[k].dataset.slot===slot && slot!=='free').length;
+  _widgets[key]=el;
+  _renderBody(type,data,key);
   if(saved) _placeAt(el,saved);
-  _makeDraggable(el,type);
-  if(type==='card'){                    // a skill's info card, with its own title
-    if(data&&data.title)el.querySelector('.widget-title').textContent=data.title;
-    clearTimeout(window._cardTimer);      // stays until you close it, unless the skill asks otherwise
-    if(data&&data.seconds) window._cardTimer=setTimeout(()=>{if(_widgets.card===el)hideWidget('card');},data.seconds*1000);
+  else if(type==='card' && others){                // the spot's taken — step up and left
+    const L=layer.getBoundingClientRect(), R=el.getBoundingClientRect();
+    el.dataset.slot='free';
+    el.style.left=Math.max(0,R.left-L.left-28*others)+'px';
+    el.style.top =Math.max(0,R.top-L.top-28*others)+'px';
   }
+  _makeDraggable(el,key);
+  if(type==='card') _setCardHead(el,data);
+}
+
+function _setCardHead(el,data){                    // a skill's card: its own title, maybe a timeout
+  if(data&&data.title)el.querySelector('.widget-title').textContent=data.title;
+  clearTimeout(el._timer);                         // stays until you close it, unless the skill asks otherwise
+  if(data&&data.seconds) el._timer=setTimeout(()=>{ if(_widgets[el.dataset.key]===el) hideWidget(el.dataset.key); },data.seconds*1000);
 }
 
 // ─── MOVING WIDGETS ───────────────────────────────────────
@@ -949,7 +983,7 @@ function _placeAt(el,pos){                       // pos = fractions of the widge
   el.style.top =Math.max(0,Math.min(pos.y*H, H-el.offsetHeight))+'px';
 }
 
-function _makeDraggable(el,type){
+function _makeDraggable(el,key){
   const head=el.querySelector('.widget-header');
   head.addEventListener('pointerdown',e=>{
     if(e.button!==0 || e.target.closest('.widget-close')) return;
@@ -969,15 +1003,15 @@ function _makeDraggable(el,type){
       head.removeEventListener('pointermove',move); head.removeEventListener('pointerup',up);
       el.classList.remove('dragging');
       const pos=Object.assign({},_widgetPos());
-      pos[type]={x:parseFloat(el.style.left)/L.width, y:parseFloat(el.style.top)/L.height};
+      pos[key]={x:parseFloat(el.style.left)/L.width, y:parseFloat(el.style.top)/L.height};
       _saveSetting('widgetPos',pos);
     };
     head.addEventListener('pointermove',move); head.addEventListener('pointerup',up);
   });
   head.addEventListener('dblclick',e=>{
     if(e.target.closest('.widget-close')) return;
-    const pos=Object.assign({},_widgetPos()); delete pos[type]; _saveSetting('widgetPos',pos);
-    el.style.left=el.style.top=''; el.dataset.slot=SLOTS[type];
+    const pos=Object.assign({},_widgetPos()); delete pos[key]; _saveSetting('widgetPos',pos);
+    el.style.left=el.style.top=''; el.dataset.slot=SLOTS[el.dataset.wtype];
   });
 }
 
@@ -1000,8 +1034,12 @@ function clearWidgets(){ Object.keys(_widgets).forEach(t=>hideWidget(t)); }
 
 // Called by Python or ✕ button
 function hideWidget(type){
+  if(type==='card'){                   // "close the card" — every card
+    Object.keys(_widgets).filter(k=>k.startsWith('card:')).forEach(hideWidget); return;
+  }
   const el=_widgets[type]; if(!el)return;
   delete _widgets[type];               // forget it straight away so updates can't revive it
+  clearTimeout(el._timer);
   if(window.pywebview&&pywebview.api&&pywebview.api.widget_closed) pywebview.api.widget_closed(type);
   el.classList.add('closing');
   const remove=()=>el.remove();
@@ -1009,8 +1047,8 @@ function hideWidget(type){
   setTimeout(remove,400);              // safety net in case the animation never fires
 }
 
-function _renderBody(type,data){
-  const b=document.getElementById('wb-'+type); if(!b)return;
+function _renderBody(type,data,key){
+  const b=document.getElementById('wb-'+(key||type)); if(!b)return;
   switch(type){
     case'timer':    _rTimer(b,data);break;
     case'weather':  _rWeather(b,data);break;
@@ -1104,10 +1142,23 @@ function _rNowPlay(body,data){
   body.innerHTML=`<div class="w-np-track">${escapeHtml(track)}</div><div class="w-np-sub">${escapeHtml(artist)}</div><div class="w-np-bars${paused?' w-np-paused':''}"><div class="w-np-bar"></div><div class="w-np-bar"></div><div class="w-np-bar"></div><div class="w-np-bar"></div><div class="w-np-bar"></div></div>`;
 }
 
+// A diff (an update to a skill) gets new lines lit up and removed ones faded out
+function _codeHtml(code){
+  if(!/^--- .*\n\+\+\+ /m.test(code)) return escapeHtml(code);
+  return code.split('\n').map(l=>{
+    if(l.startsWith('+++')||l.startsWith('---')) return '';
+    const cls=l.startsWith('@@')?'d-hunk':l.startsWith('+')?'d-add':l.startsWith('-')?'d-del':'d-ctx';
+    const text=l.startsWith('@@')?'⋯':l.slice(1);
+    return `<span class="${cls}">${escapeHtml(text)||' '}</span>`;
+  }).join('');
+}
+
 // ── CARD (generic, for skills: show_card(title, text)) ──
 function _rCard(body,data){
   const lines=(data&&data.lines)||[];
-  body.innerHTML=lines.map(l=>`<div class="w-card-line">${escapeHtml(l)}</div>`).join('');
+  body.innerHTML=lines.map(l=>`<div class="w-card-line">${escapeHtml(l)}</div>`).join('')
+    +(data&&data.code?`<pre class="w-card-code">${_codeHtml(data.code)}</pre>`:'');
+  const w=body.closest('.widget'); if(w) w.classList.toggle('has-code', !!(data&&data.code));
 }
 
 // ── MEMORY ──

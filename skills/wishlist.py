@@ -14,6 +14,7 @@ from datetime import date
 from difflib import SequenceMatcher
 
 import helpers.memory_control as memory_control
+import helpers.skill_builder as skill_builder
 from orion import skill, after_request, say, speak, show_card, request, stop_event
 
 WISHLIST = memory_control.MEMORY_DIR / "wishlist.md"
@@ -65,15 +66,22 @@ def _note_what_he_couldnt_do(user_input: str, calls: list[dict]):
     if request.wish:                                   # the router wanted a skill that doesn't exist
         added = add_wish(user_input, f"wanted {', '.join(request.wish)}")
         did_something = any(c["function"] != "cmd_chat" for c in calls)
+        offer = skill_builder.offer(user_input, request.source)
         if added and did_something and not any(c["function"] == "cmd_chat" for c in calls):
             speak("I couldn't do all of that, sir. I've added the rest to my wishlist.")
+        if offer:
+            speak(offer)
         return
     if any(c["function"] != "cmd_chat" for c in calls):
         return
     reply = " ".join(request.reply_log or [])
     if _A_REQUEST.search(user_input.strip()) and _CANT.search(reply) and not _REFUSAL.search(reply):
-        if add_wish(user_input, "said he couldn't"):
+        added = add_wish(user_input, "said he couldn't")
+        offer = skill_builder.offer(user_input, request.source)
+        if added and not offer:
             speak("I've added that to my wishlist, sir.")
+        if offer:
+            speak(offer)
 
 
 @skill(group="orion", description="""

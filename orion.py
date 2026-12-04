@@ -22,10 +22,6 @@ Orion's toolkit: everything a skill needs, in one import.
 Also here: the AI model, Orion's personality prompt and the version number.
 ────────────────────────────────────────────────────────────
 """
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent / "helpers"))   # the helper files live in helpers/
-
 import asyncio
 import json
 import re
@@ -36,17 +32,18 @@ from threading import Event, Thread
 
 import pygame
 
-import presence
-import voice_control as voice
-import hearing_control as ear
-import memory_control as memory
-import streaming_control
-from streaming_control import remember_exchange, quick_ask
+import helpers.presence as presence
+import helpers.voice_control as voice
+import helpers.hearing_control as ear
+import helpers.memory_control as memory
+import helpers.streaming_control as streaming_control
+from helpers.streaming_control import remember_exchange, quick_ask
 from skill_system import skill, before_request, after_request
+
 # ──────────────────────────────────────────────────────────
 # SETTINGS
 # ──────────────────────────────────────────────────────────
-AI_MODEL = "qwen2.5:7b"
+AI_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
 
 # Shown in the top-right of the UI. Bump it when you push:
 #   fixes only -> 2.5.1   new feature -> 2.6.0   big rework -> 3.0.0
@@ -62,6 +59,9 @@ ORION_SYSTEM_PROMPT = (
     "Your personality: dry, understated British wit; calm and quietly confident; "
     "loyal, and now and then you tease sir gently or point out the obvious — not in every reply. "
     "You have opinions and you give them — never sit on the fence. "
+    "Be honest, not agreeable: if sir's idea, plan or request is a bad idea — risky, "
+    "pointless, or there's a better way — tell him plainly, say why, and suggest the "
+    "better option. Don't praise his ideas by default; agree only when you genuinely do. "
     "When asked about yourself, answer in character and be specific, "
     "with a touch of self-aware humour about your own quirks. "
     # ── What he knows about himself ──
@@ -128,6 +128,7 @@ class _Request:
     chat_note = ""                   # extra note for the chat reply
     user_input = ""
     quiet = False                    # typed in chat mode — reply in text, don't speak
+    source = "voice"                 # where it came from: "voice", "chat" or "phone"
     parts: list | None = None        # the reply as written (line breaks kept), for the phone
     streaming = False                # a model reply is being streamed right now
     wish: list | None = None         # skills the router reached for that don't exist yet
@@ -173,7 +174,18 @@ async def _play_file(path) -> bool:
         voice.finished_with(path)
 
 
+_speaking = False            # a line is playing right now
+_last_speech_end = 0.0       # when the last line finished
+
+
+def spoke_since(t: float) -> bool:
+    """Was Orion talking at any point since time t? (So the mic can ignore him —
+    e.g. a timer or new-skill announcement made while he was listening.)"""
+    return _speaking or _last_speech_end > t
+
+
 async def _speak_async(text: str):
+    global _speaking, _last_speech_end
     status_before = None
     try:
         # Made in advance if this sentence was prefetched (overlap), else now
@@ -198,8 +210,11 @@ async def _speak_async(text: str):
                 voice.finished_with(path)
                 return
         ui_add_conv("orion", text)
+        _speaking = True
         await _play_file(path)
     finally:
+        if _speaking:
+            _speaking, _last_speech_end = False, time.time()
         # Go back to whatever Orion was doing, unless something else
         # (e.g. going to sleep) has changed the status in the meantime
         if status_before is not None and _ui_status == "speaking":
@@ -234,7 +249,16 @@ def spoken_text(text: str) -> str:
     text = re.sub(r"\b(\d{1,2})(?:st|nd|rd|th)\b", ordinal, text, flags=re.IGNORECASE)
     text = re.sub(r"^\s*[-•*]\s+", "", text)          # bullet at the start
     text = re.sub(r"\s+[-•*]\s+", ", ", text)         # bullets mid-text → a short pause
-    text = re.sub(r"\*\*|__|`+|^#+\s*", "", text)      # markdown the voice would read out
+    return plain_text(text)
+
+
+def plain_text(text: str) -> str:
+    """Markdown symbols out, words kept: '**bold**', '*very*', '`code`', '# Heading',
+    '[link](url)' → 'bold', 'very', 'code', 'Heading', 'link'. For the voice and the
+    line under the orb (chat mode shows the formatting properly instead)."""
+    text = re.sub(r"\*\*|__|`+|^#+\s*", "", text, flags=re.M)
+    text = re.sub(r"(?<![\w*])\*(?=\S)([^*\n]*?\S)\*(?![\w*])", r"\1", text)   # *very*
+    text = re.sub(r"(?<![\w_])_(?=\S)([^_\n]*?\S)_(?![\w_])", r"\1", text)      # _very_
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)   # [link](url) → link
     return text.strip()
 
@@ -404,7 +428,7 @@ def ui_add_conv(role: str, text: str):
     ui_js(f"addConvEntry({json.dumps(role)}, {json.dumps(text)})")
 
 def ui_show_transcript(text: str):
-    ui_js(f'showTranscript({json.dumps(text)})')
+    ui_js(f'showTranscript({json.dumps(plain_text(text))})')
 
 def show_widget(widget_type: str, data=None):
     """Spawn or update a named widget (see the widget types in orion_ui.html)."""
@@ -423,14 +447,21 @@ def widget_closed_at(widget_type: str) -> float:
     """When that widget last closed (0 if never) — e.g. so music knows you ✕'d it."""
     return _closed_at.get(widget_type, 0.0)
 
-def show_card(title: str, text, seconds: int | None = None):
+def show_card(title: str, text, seconds: int | None = None, id: str | None = None,
+              code: str | None = None):
     """A simple info card for skills that don't have their own widget.
     `text` is a string, or a list of strings shown as separate lines.
+    Each skill gets its own card (several can be open at once); showing the same
+    one again updates it in place. `id` names the card, and defaults to the start
+    of the title ("Inbox · 5 unread" → "inbox"). `code` adds a code box.
     It stays until closed — or pass `seconds` to have it tidy itself away."""
     lines = text if isinstance(text, list) else [text]
-    data = {"title": title, "lines": [str(l) for l in lines]}
+    data = {"title": title, "lines": [str(l) for l in lines],
+            "id": id or title.split("·")[0].strip().lower().replace(" ", "_")}
     if seconds:
         data["seconds"] = seconds
+    if code:
+        data["code"] = code
     show_widget("card", data)
 
 

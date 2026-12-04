@@ -5,10 +5,11 @@ Uses the Windows media keys (same as the ⏯ ⏭ ⏮ keys on a keyboard),
 so commands are instant and don't steal focus by switching to Spotify.
 They control whatever is playing — Spotify, YouTube in Chrome, etc.
 Spotify is only opened when "play" is said and it isn't running yet.
+Liking a song is the one exception: it briefly brings Spotify to the front
+to press its own like shortcut, then puts your window back.
 """
-import asyncio
 import time
-from threading import Event, Lock, Thread
+from threading import Event, Thread
 
 import psutil
 import pyautogui
@@ -20,16 +21,12 @@ from helpers.application_control import open_application
 from helpers.nowplaying_control import get_now_playing, format_now_playing_speech
 
 
-# Only one question to Windows' media controls at a time — the watcher and a
-# music command asking at the same moment is asking for trouble.
-_winrt_lock = Lock()
 
 
 def _now_playing():
     """Current media session info, or None if unknown / nothing open."""
     try:
-        with _winrt_lock:
-            return get_now_playing()
+        return get_now_playing()
     except Exception as e:      # winrt missing or media session unreadable
         print(f"[Music] Now playing unavailable: {e}")
         return None
@@ -43,6 +40,54 @@ def _spotify_running() -> bool:
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
     return False
+
+
+def _spotify_window():
+    """Spotify's main window handle, or None if it isn't open (or only in the tray)."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+
+    pids = set()
+    for p in psutil.process_iter(["name"]):
+        try:
+            if (p.info["name"] or "").lower() == "spotify.exe":
+                pids.add(p.pid)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    if not pids:
+        return None
+
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def _check(hwnd, _):
+        if not user32.IsWindowVisible(hwnd) or user32.GetWindowTextLengthW(hwnd) == 0:
+            return True
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value in pids:
+            found.append(hwnd)
+            return False
+        return True
+
+    user32.EnumWindows(_check, 0)
+    return found[0] if found else None
+
+
+def _bring_to_front(hwnd) -> bool:
+    """Focus a window. Holding Alt lets Windows allow the switch from the background."""
+    import ctypes
+    user32 = ctypes.windll.user32
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)          # SW_RESTORE
+    pyautogui.keyDown("alt")
+    try:
+        user32.SetForegroundWindow(hwnd)
+    finally:
+        pyautogui.keyUp("alt")
+    time.sleep(0.4)
+    return user32.GetForegroundWindow() == hwnd
 
 
 # ── Now Playing widget ────────────────────────────────────
@@ -61,16 +106,9 @@ NOWPLAY_FORCE_SHOW  = 15     # after a music command, show it this long even if 
 _force = Event()             # a music command just ran — show it now
 
 
-_loop = None                 # one event loop for the watcher, made once (not one per check)
-
-
 def _now_playing_quiet():
-    global _loop
     try:
-        with _winrt_lock:
-            if _loop is None:
-                _loop = asyncio.new_event_loop()
-            return _loop.run_until_complete(nowplaying_control._get_info_async())
+        return get_now_playing()          # same winrt thread as everything else
     except Exception:
         return None
 
@@ -203,6 +241,48 @@ def cmd_restart_song():
     ui_show_transcript("Restarting song.")
     pyautogui.press("prevtrack")
     show_nowplay_widget(0.5)
+
+
+@skill(group="music", description="""
+    Like (add to Liked Songs) the song currently playing in Spotify. NO arguments.
+    It toggles Spotify's heart, so on an already-liked song it unlikes it.
+    Only works for Spotify, not YouTube or other apps.
+    NOT for asking what's playing — use cmd_now_playing for that.
+    """, examples=["like this song", "add this to my liked songs", "heart this track on Spotify"],
+    fast=[r"(?:like|heart) (?:this|the) (?:song|track)(?: on spotify)?"
+          r"|(?:add|save) (?:this|the) (?:song|track) to (?:my )?liked songs"])
+def cmd_like_song():
+    try:
+        import ctypes
+        info = _now_playing()
+        if not info or (info.app or "").lower() != "spotify":
+            say("I can only like songs that are playing in Spotify, sir.")
+            return
+        hwnd = _spotify_window()
+        if not hwnd:
+            say("I can't find Spotify's window, sir. It may be tucked away in the tray.")
+            return
+        user32 = ctypes.windll.user32
+        previous = user32.GetForegroundWindow()
+        was_minimised = bool(user32.IsIconic(hwnd))
+        if not _bring_to_front(hwnd):
+            say("Spotify wouldn't come to the front, so I couldn't like it, sir.")
+            return
+        pyautogui.hotkey("alt", "shift", "b")      # Spotify's own like / unlike shortcut
+        time.sleep(0.3)
+        if was_minimised:
+            user32.ShowWindow(hwnd, 6)             # SW_MINIMIZE — put it back how it was
+        if previous and previous != hwnd:
+            _bring_to_front(previous)
+        else:
+            pyautogui.hotkey("alt", "tab")
+        msg = f"Liked {info.title}, sir. If it was already liked, that will have unliked it."
+        ui_show_transcript(msg)
+        say(msg)
+        remember_exchange("Like this song on Spotify.", msg)
+    except Exception as e:
+        print(f"[Music] Like song failed: {e}")
+        say("I couldn't like that song, sir.")
 
 
 @skill(group="music", description="""

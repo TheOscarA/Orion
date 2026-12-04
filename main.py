@@ -14,12 +14,17 @@ Where things live now:
                      ("reload skills" picks up changes without a restart)
 
 Ollama model:
-    ollama pull qwen2.5:7b
+    ollama pull qwen3:4b-instruct-2507-q4_K_M
 ────────────────────────────────────────────────────────────
 """
 
 import faulthandler
-faulthandler.enable()     # if Orion ever crashes inside a library, print where
+
+# Everything printed also goes to logs/ (so nothing's lost when a window closes),
+# and if Orion ever crashes inside a library, where it happened is written there too.
+import helpers.log_file as log_file
+_LOG = log_file.start()
+faulthandler.enable(file=_LOG)
 
 # Load the backup voice's engine (onnxruntime) first, on the main thread,
 # before anything else starts. Loading it in a background thread at the same
@@ -87,6 +92,11 @@ HANGING_WORDS = {
     "because", "if", "into", "than", "like",
 }
 CONTINUE_WAIT = 2.5
+# Ending on one of these is almost never a finished sentence ("set a timer and"),
+# so if the rest doesn't come Orion asks instead of guessing. Ending on the others
+# can be fine ("what's it like", "go on then"), so he just carries on with those.
+NEVER_LAST_WORDS = {"and", "or", "but", "the", "a", "an", "my", "your", "called",
+                    "because", "if", "than", "into", "plus", "also"}
 
 # Press this while Orion is talking to cut him off (you can also click
 # the orb or the status strip). It doesn't block the key, so typing it
@@ -184,8 +194,13 @@ def take_command() -> str:
     try:
         print("[Orion] Listening...")
         _mic_status("listening")
+        started = time.time()
         query = _hear(timeout=5)
         if not query:
+            _mic_status("idle")
+            return "none"
+        if orion.spoke_since(started):        # he talked (timer, new skill…) — that was him
+            print(f"[Orion] Ignored (I was talking): {query}")
             _mic_status("idle")
             return "none"
 
@@ -195,12 +210,25 @@ def take_command() -> str:
             if not words or words[-1] not in HANGING_WORDS:
                 break
             print(f"[Orion] Heard so far: {query} — waiting for the rest...")
+            ui_show_transcript(f"{query} …")          # on screen only, so you can keep talking
             _mic_status("listening")
             rest = _hear(timeout=CONTINUE_WAIT)
             if not rest:
                 break
             query = f"{query} {rest}"
 
+        words = query.lower().split()
+        if words and words[-1] in NEVER_LAST_WORDS and not orion.spoke_since(started):
+            print(f"[Orion] Only got half of it: {query}")
+            ui_add_conv("you", f"{query} …")
+            speak(f"I only caught “{query}”. Say that again, sir?")
+            _mic_status("idle")
+            return "none"
+
+        if orion.spoke_since(started):
+            print(f"[Orion] Ignored (I was talking): {query}")
+            _mic_status("idle")
+            return "none"
         print(f"[Orion] Heard: {query}")
         ui_show_transcript(query)
         ui_add_conv("you", query)
@@ -289,7 +317,7 @@ def _handle_phone(text: str) -> str:
     without waking Orion — and the reply goes back to the phone."""
     orion.ui_js(f"addConvEntry('you', {json.dumps('📱 ' + text)}, true)")
     try:
-        return brain.dispatch(text, typed=True)
+        return brain.dispatch(text, typed=True, source="phone")
     finally:
         orion.ui_chat_done()
         ui_set_status("idle" if awake.is_set() else "sleeping")
@@ -330,7 +358,7 @@ CHECK_EMAIL_ON_STARTUP = True
 
 
 def assistant_logic():
-    faulthandler.dump_traceback_later(STARTUP_WATCHDOG, exit=False, file=sys.stderr)
+    faulthandler.dump_traceback_later(STARTUP_WATCHDOG, exit=False, file=_LOG)
     skill_system.load_skills()        # everything in the skills/ folder
     # Load the model into VRAM in the background so the first command is fast
     Thread(target=brain.warm_up, daemon=True).start()

@@ -59,3 +59,4 @@ piper-tts
 # Offline ear (used when Google speech recognition fails)
 sherpa-onnx
 numpy
+pillow            # screenshots (PIL.ImageGrab)

@@ -20,6 +20,7 @@ voice downloads once (~60 MB) into ~/.orion_voices.
 
 import asyncio
 import os
+import re
 import time
 import urllib.request
 import uuid
@@ -188,6 +189,8 @@ async def synthesize(text: str) -> Path | None:
     """Make an audio file for `text`, using Edge or the backup voice."""
     spoken = _clean(text)
     start  = time.perf_counter()
+    if not re.search(r"[^\W_]", spoken):
+        return None                         # just "…" or "—" — nothing to say
 
     if MAIN_VOICE == "piper":
         path = await _piper_file(spoken, MAIN_PIPER_VOICE)
@@ -203,7 +206,12 @@ async def synthesize(text: str) -> Path | None:
                 _switch("edge")
             return path
         except Exception as e:
-            _switch("backup", f"{type(e).__name__}: {e}"[:160])
+            if type(e).__name__ == "NoAudioReceived" and not trying_again:
+                # Edge choked on this one sentence (odd symbols etc.) but it's still
+                # online — say just this sentence in the backup voice, stay on Edge.
+                print(f"[TTS] Edge had no audio for {spoken[:40]!r} — backup voice for this one")
+            else:
+                _switch("backup", f"{type(e).__name__}: {e}"[:160])
 
     try:
         start = time.perf_counter()                      # time Piper on its own

@@ -30,7 +30,7 @@ import json
 import re
 import time
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 
 import requests
 
@@ -129,11 +129,59 @@ def send(text: str, chat_id=None) -> bool:
         return False
 
 
+def send_photo(path, caption: str = "") -> bool:
+    """Send a picture to your phone. Returns False if the phone link isn't set up or it failed."""
+    chat_id = _config.get("chat_id")
+    if not (enabled() and chat_id):
+        return False
+    try:
+        with open(path, "rb") as f:
+            r = requests.post(API.format(token=_config["token"], method="sendPhoto"),
+                              data={"chat_id": chat_id, "caption": caption[:1000]},
+                              files={"photo": f}, timeout=60)
+        data = r.json()
+        if not data.get("ok"):
+            raise RuntimeError(data.get("description", r.status_code))
+        return True
+    except Exception as e:
+        print(f"[Phone] Couldn't send photo: {type(e).__name__}: {e}")
+        return False
+
+
+def send_document(path, caption: str = "") -> bool:
+    """Send a file (e.g. a new skill's .py) to your phone."""
+    chat_id = _config.get("chat_id")
+    if not (enabled() and chat_id):
+        return False
+    try:
+        with open(path, "rb") as f:
+            r = requests.post(API.format(token=_config["token"], method="sendDocument"),
+                              data={"chat_id": chat_id, "caption": caption[:1000]},
+                              files={"document": f}, timeout=60)
+        data = r.json()
+        if not data.get("ok"):
+            raise RuntimeError(data.get("description", r.status_code))
+        return True
+    except Exception as e:
+        print(f"[Phone] Couldn't send file: {type(e).__name__}: {e}")
+        return False
+
+
+TYPING_EVERY = 4     # seconds — Telegram only shows "typing…" for ~5 s per signal
+
+
 def _typing(chat_id):
     try:
         _call("sendChatAction", chat_id=chat_id, action="typing", timeout=5)
     except Exception:
         pass
+
+
+def _keep_typing(chat_id, done: Event):
+    """Show "typing…" until the reply is ready (long jobs like email or web searches)."""
+    while not done.is_set():
+        _typing(chat_id)
+        done.wait(TYPING_EVERY)
 
 
 # ──────────────────────────────────────────────────────────
@@ -167,12 +215,15 @@ def _handle(msg: dict):
         return
 
     print(f"[Phone] {text!r}")
-    _typing(chat_id)
+    done = Event()
+    Thread(target=_keep_typing, args=(chat_id, done), daemon=True).start()
     try:
         reply = _handler(text) if _handler else ""
     except Exception as e:
         print(f"[Phone] Error handling message: {type(e).__name__}: {e}")
         reply = "Something went wrong on my end with that, sir."
+    finally:
+        done.set()                                     # stop "typing…" before the reply lands
     send(reply or "Done, sir.")
 
 

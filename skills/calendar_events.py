@@ -9,7 +9,8 @@ from orion import (skill, before_request, say, speak, speak_while, play_sound, r
 from helpers.calendar_control import (get_upcoming_events, create_event, set_reminder,
                               format_events_for_speech, CalendarError, group_recurring,
                               describe_event, parse_day, events_on, day_phrase,
-                              format_day_for_speech, _parse_dt)
+                              format_day_for_speech, _parse_dt, search_events,
+                              format_search_for_speech)
 
 
 def _calendar_for_day(day_text: str):
@@ -46,18 +47,44 @@ def _refresh_widget():
     show_widget("calendar", events)
 
 
+def _calendar_find(find: str, day_text: str = ""):
+    """'When am I going to the cinema?' / 'Is Doomsday on my calendar?'"""
+    try:
+        events = speak_while("Checking your calendar, sir.", search_events, find)
+    except CalendarError as e:
+        play_sound("error")
+        say(f"I could not access your calendar, sir. {e}")
+        return
+    day = parse_day(day_text) if day_text else None
+    if day:
+        events = events_on(day, events)
+    summary = format_search_for_speech(find, events)
+    show_widget("calendar", events)
+    say(summary)
+    details = " | ".join(describe_event(e) for e in events) or "Nothing found."
+    remember_exchange(f"Is '{find}' on my calendar?", details)
+
+
 @skill(group="calendar", description="""
     Read out Google Calendar events and show a calendar widget.
     day — only for a specific day: "today", "tomorrow", "Friday", "the 12th".
           Leave it out for everything coming up.
+    find — a word to search the calendar for, when sir asks WHEN something is or
+           WHETHER it's on his calendar. Just the key word(s), e.g. "cinema", "dentist".
     e.g. "what's on my calendar" -> {}, "what have I got tomorrow" -> {"day": "tomorrow"},
-         "do I have anything on Friday" -> {"day": "Friday"}
+         "do I have anything on Friday" -> {"day": "Friday"},
+         "when am I going to the cinema" -> {"find": "cinema"},
+         "is the dentist on my calendar" -> {"find": "dentist"},
+         "when's my interview" -> {"find": "interview"},
+         after talking about a film, "is it on my calendar?" -> {"find": "<the film's name>"}
     """, fast=[
         (r"what(?:'s| is) on my calendar today|what(?:'s| is) my schedule today"
          r"|do i have anything (?:on )?today|what have i got (?:on )?today", lambda m: {"day": "today"}),
         r"what(?:'s| is) on my calendar|(?:read|show)(?: me)? my calendar|what(?:'s| is) my schedule(?: like)?",
     ])
-def cmd_calendar_read(day: str = ""):
+def cmd_calendar_read(day: str = "", find: str = ""):
+    if find and find.strip():
+        return _calendar_find(find.strip(), day)
     if day:
         return _calendar_for_day(day)
     ui_show_transcript("Fetching calendar events...")

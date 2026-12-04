@@ -66,6 +66,11 @@ def parse_calls(raw: str) -> list[dict]:
 
     calls = []
     for c in found:
+        if isinstance(c, dict):
+            name = c.get("function")
+            if isinstance(name, str) and skill_system.get(name) is None \
+                    and skill_system.get("cmd_" + name) is not None:
+                c["function"] = "cmd_" + name      # some models drop the prefix: "open_app"
         if not isinstance(c, dict) or skill_system.get(c.get("function")) is None:
             print(f"[AI] Ignoring invalid call: {c!r}")
             name = c.get("function") if isinstance(c, dict) else None
@@ -88,6 +93,11 @@ def ask_router(user_input: str) -> list[dict]:
     return calls
 
 
+# These open a page on the laptop's screen. From the phone you can't see that,
+# so they search and answer in text instead.
+SCREEN_ONLY_SEARCHES = {"cmd_search_google", "cmd_search_youtube", "cmd_search_wikipedia"}
+
+
 def vet_calls(calls: list[dict], user_input: str) -> list[dict]:
     """Drop unasked-for commands (each skill's guards), duplicates and extra chats."""
     said, kept, seen, chatted = user_input.lower(), [], set(), False
@@ -96,6 +106,12 @@ def vet_calls(calls: list[dict], user_input: str) -> list[dict]:
         if verdict is None:
             continue
         fn, args = verdict
+        if (request.source == "phone" and fn in SCREEN_ONLY_SEARCHES
+                and skill_system.get("cmd_web_search")):
+            print(f"[Dispatch] {fn} opens on the laptop screen — answering on the phone instead")
+            # your own words make the better query ("any FREE options in the friendslop genre")
+            query = user_input if len(user_input.split()) <= 20 else (args.get("query") or user_input)
+            fn, args = "cmd_web_search", {"query": query}
         if fn == "cmd_chat":
             if chatted:
                 continue                      # one chat reply per request
@@ -132,14 +148,17 @@ def warm_up():
 # ──────────────────────────────────────────────────────────
 # DISPATCH
 # ──────────────────────────────────────────────────────────
-def dispatch(user_input: str, typed: bool = False) -> str:
+def dispatch(user_input: str, typed: bool = False, source: str = "") -> str:
     """
     Work out what `user_input` asks for and do it.
     typed=True (chat mode, phone): Orion replies in text and stays quiet.
+    source: "voice", "chat" or "phone" — skills can check request.source
+    (e.g. a screenshot asked for from the phone gets sent to the phone).
     Returns everything Orion said, as one message.
     """
     with _one_at_a_time:
         request.parts = []
+        request.source = source or ("chat" if typed else "voice")
         print(f"[Dispatch] {'Typed' if typed else 'Input'}: {user_input!r}")
         ui_set_status("understanding")
         request.quiet = typed

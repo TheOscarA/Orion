@@ -85,3 +85,11 @@ Hooks, for skills that need to see every request:
   Past that, it only sees the groups that relate to what you said, so a long
   skill list doesn't slow Orion down. Good descriptions and examples help it
   pick the right groups.
+## Skills Orion writes himself
+
+If Claude Code is installed, Orion can write new skills (`skill_builder.py`,
+`helpers/skill_builder.py`). Ask him ("make a skill that locks my laptop"), or say
+yes when he offers after something he couldn't do. Claude Code first says honestly
+whether the skill is a good idea, then writes it. Orion checks it, flags anything
+risky, and shows you the code. Drafts wait in `skills/_drafts/` (never loaded)
+until you say yes. The rules Claude Code follows are in `CLAUDE.md`.
